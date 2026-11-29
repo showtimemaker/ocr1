@@ -1,11 +1,8 @@
-
 function App(): React.JSX.Element {
-  const ipcHandle = (): void => window.electron.ipcRenderer.send('ping')
-
   return (
-    <>
-      <div>ocr1</div>
-    </>
+    <div className="flex min-h-screen items-center justify-center bg-neutral-900 text-neutral-100">
+      <h1 className="text-2xl font-semibold tracking-wide">ocr1</h1>
+    </div>
   )
 }
 
