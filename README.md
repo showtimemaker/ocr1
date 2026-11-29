@@ -1,6 +1,13 @@
 # ocr1
 
-An **offline OCR** desktop application powered by **open-source models**, supporting document OCR for **images** and **PDFs**.
+An **offline OCR** desktop application powered by **open-source models** — document OCR for **images** and **PDFs**.
+
+## Tech Stack
+
+- **Electron + React + TypeScript** (via [electron-vite](https://electron-vite.org)) — desktop shell and UI
+- **Python** — local OCR engine and model runtime, distributed as a standalone build via [python-build-standalone](https://github.com/astral-sh/python-build-standalone) (astral-sh)
+- **[MLX-VLM](https://github.com/ml-explore/mlx-vlm)** — vision-language model inference on Apple Silicon (MLX)
+- **Open-source OCR models** — document OCR for images and PDFs
 
 
 ## License

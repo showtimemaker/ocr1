@@ -1,8 +1,49 @@
-import { contextBridge } from 'electron'
+import { contextBridge, ipcRenderer } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 
 // Custom APIs for renderer
-const api = {}
+const api = {
+  getPythonStatus: () => ipcRenderer.invoke('python:get-status'),
+  ensurePython: () => ipcRenderer.invoke('python:ensure'),
+  repairPython: () => ipcRenderer.invoke('python:repair'),
+  removePython: () => ipcRenderer.invoke('python:remove'),
+  getPythonDependenciesStatus: () => ipcRenderer.invoke('python:get-dependencies-status'),
+  ensurePythonDependencies: () => ipcRenderer.invoke('python:ensure-dependencies'),
+  repairPythonDependencies: () => ipcRenderer.invoke('python:repair-dependencies'),
+  removePythonDependencies: () => ipcRenderer.invoke('python:remove-dependencies'),
+  runPython: (args: string[]) => ipcRenderer.invoke('python:run', args),
+  startPythonEntry: (args: string[] = []) => ipcRenderer.invoke('python:start-entry', args),
+  stopPythonEntry: () => ipcRenderer.invoke('python:stop-entry'),
+  getPythonEntryStatus: () => ipcRenderer.invoke('python:get-entry-status'),
+  onPythonStatus: (callback: (status: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, status: unknown): void => callback(status)
+    ipcRenderer.on('python:status', listener)
+    return () => ipcRenderer.removeListener('python:status', listener)
+  },
+  onPythonProgress: (callback: (progress: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, progress: unknown): void =>
+      callback(progress)
+    ipcRenderer.on('python:progress', listener)
+    return () => ipcRenderer.removeListener('python:progress', listener)
+  },
+  onPythonDependenciesStatus: (callback: (status: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, status: unknown): void => callback(status)
+    ipcRenderer.on('python:dependencies-status', listener)
+    return () => ipcRenderer.removeListener('python:dependencies-status', listener)
+  },
+  onPythonEntryStatus: (callback: (status: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, status: unknown): void => callback(status)
+    ipcRenderer.on('python:entry-status', listener)
+    return () => ipcRenderer.removeListener('python:entry-status', listener)
+  },
+  onPythonEntryOutput: (callback: (output: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, output: unknown): void => callback(output)
+    ipcRenderer.on('python:entry-output', listener)
+    return () => ipcRenderer.removeListener('python:entry-output', listener)
+  }
+}
+
+export type Api = typeof api
 
 // Use `contextBridge` APIs to expose Electron APIs to
 // renderer only if context isolation is enabled, otherwise
