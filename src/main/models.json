@@ -1,0 +1,26 @@
+{
+  "models": [
+    {
+      "name": "Unlimited-OCR-2",
+      "description": "Multilingual OCR vision-language model on Apple Silicon (MLX).",
+      "license": "mit",
+      "quantizations": [
+        { "id": "bf16", "label": "bf16", "repo": "mlx-community/Unlimited-OCR-2-bf16" },
+        { "id": "8bit", "label": "8-bit", "repo": "mlx-community/Unlimited-OCR-2-8bit" },
+        { "id": "6bit", "label": "6-bit", "repo": "mlx-community/Unlimited-OCR-2-6bit" },
+        { "id": "4bit", "label": "4-bit", "repo": "mlx-community/Unlimited-OCR-2-4bit" }
+      ]
+    },
+    {
+      "name": "DeepSeek-OCR-2",
+      "description": "Multilingual OCR vision-language model on Apple Silicon (MLX).",
+      "license": "apache-2.0",
+      "quantizations": [
+        { "id": "bf16", "label": "bf16", "repo": "mlx-community/DeepSeek-OCR-2-bf16" },
+        { "id": "8bit", "label": "8-bit", "repo": "mlx-community/DeepSeek-OCR-2-8bit" },
+        { "id": "6bit", "label": "6-bit", "repo": "mlx-community/DeepSeek-OCR-2-6bit" },
+        { "id": "4bit", "label": "4-bit", "repo": "mlx-community/DeepSeek-OCR-2-4bit" }
+      ]
+    }
+  ]
+}

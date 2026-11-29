@@ -17,6 +17,14 @@ import {
   ensurePythonDependencies,
   removePythonDependencies
 } from './python/dependencies'
+import {
+  MODELS_DIR_NAME,
+  checkModel,
+  ensureModel,
+  getSupportedModels,
+  removeModel,
+  validateModelId
+} from './models'
 
 let mainWindow: BrowserWindow | undefined
 let managedPythonProcess: ChildProcess | undefined
@@ -31,6 +39,10 @@ interface PythonEntryStatus {
 
 function getManagedPythonRoot(): string {
   return join(app.getPath('userData'), 'python', PYTHON_ENVIRONMENT_NAME)
+}
+
+function getModelsRoot(): string {
+  return join(app.getPath('userData'), MODELS_DIR_NAME)
 }
 
 function getPythonResourcesDir(): string {
@@ -291,6 +303,22 @@ app.whenReady().then(() => {
     }
     return runPythonEnvironment(getManagedPythonRoot(), args)
   })
+
+  ipcMain.handle('model:list', () => getSupportedModels())
+  ipcMain.handle('model:get-status', (_, modelId: unknown) =>
+    checkModel(getModelsRoot(), validateModelId(modelId))
+  )
+  ipcMain.handle('model:ensure', (_, modelId: unknown) => {
+    const id = validateModelId(modelId)
+    return ensureModel(getModelsRoot(), id, {
+      onProgress: (progress) => {
+        mainWindow?.webContents.send('model:progress', { modelId: id, ...progress })
+      }
+    })
+  })
+  ipcMain.handle('model:remove', (_, modelId: unknown) =>
+    removeModel(getModelsRoot(), validateModelId(modelId))
+  )
 
   createWindow()
 

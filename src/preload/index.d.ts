@@ -56,6 +56,45 @@ export type PythonEntryOutput = {
   text: string
 }
 
+export type SupportedModel = {
+  name: string
+  description: string
+  license: string
+  quantizations: {
+    id: string
+    label: string
+    repo: string
+  }[]
+}
+
+export type ModelProgress = {
+  phase: 'listing' | 'downloading' | 'verifying'
+  message: string
+  percent?: number
+}
+
+export type ModelProgressEvent = ModelProgress & {
+  modelId: string
+}
+
+export type ModelStatus = {
+  ok: boolean
+  exists: boolean
+  healthy: boolean
+  valid: boolean
+  state: 'ready' | 'missing' | 'invalid'
+  modelId: string
+  rootDir: string
+  revision?: string
+  files: number
+  totalBytes?: number
+  details: {
+    missing: string[]
+    mismatches: string[]
+  }
+  message?: string
+}
+
 declare global {
   interface Window {
     electron: ElectronAPI

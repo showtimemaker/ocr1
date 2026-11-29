@@ -40,6 +40,16 @@ const api = {
     const listener = (_event: Electron.IpcRendererEvent, output: unknown): void => callback(output)
     ipcRenderer.on('python:entry-output', listener)
     return () => ipcRenderer.removeListener('python:entry-output', listener)
+  },
+  listModels: () => ipcRenderer.invoke('model:list'),
+  getModelStatus: (modelId: string) => ipcRenderer.invoke('model:get-status', modelId),
+  ensureModel: (modelId: string) => ipcRenderer.invoke('model:ensure', modelId),
+  removeModel: (modelId: string) => ipcRenderer.invoke('model:remove', modelId),
+  onModelProgress: (callback: (progress: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, progress: unknown): void =>
+      callback(progress)
+    ipcRenderer.on('model:progress', listener)
+    return () => ipcRenderer.removeListener('model:progress', listener)
   }
 }
 

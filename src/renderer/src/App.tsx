@@ -55,6 +55,67 @@ type PythonEntryOutput = {
   text: string
 }
 
+type SupportedModel = {
+  name: string
+  description: string
+  license: string
+  quantizations: {
+    id: string
+    label: string
+    repo: string
+  }[]
+}
+
+type ModelProgress = {
+  phase: 'listing' | 'downloading' | 'verifying'
+  message: string
+  percent?: number
+}
+
+type ModelProgressEvent = ModelProgress & {
+  modelId: string
+}
+
+type ModelStatus = {
+  ok: boolean
+  exists: boolean
+  healthy: boolean
+  valid: boolean
+  state: 'ready' | 'missing' | 'invalid'
+  modelId: string
+  rootDir: string
+  revision?: string
+  files: number
+  totalBytes?: number
+  details: {
+    missing: string[]
+    mismatches: string[]
+  }
+  message?: string
+}
+
+function formatBytes(bytes?: number): string {
+  if (bytes === undefined || bytes <= 0) {
+    return ''
+  }
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  const exponent = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1)
+  const value = bytes / Math.pow(1024, exponent)
+  return `${value.toFixed(value >= 100 || exponent === 0 ? 0 : 1)} ${units[exponent]}`
+}
+
+function getDefaultQuantizationId(model: SupportedModel): string {
+  return (
+    model.quantizations.find((item) => item.id === '8bit')?.id ?? model.quantizations[0]?.id ?? ''
+  )
+}
+
+function getQuantizationRepo(model: SupportedModel, quantizationId: string): string {
+  const quantization =
+    model.quantizations.find((item) => item.id === quantizationId) ?? model.quantizations[0]
+  return quantization?.repo ?? ''
+}
+
 function App(): React.JSX.Element {
   const [status, setStatus] = useState<PythonStatus>()
   const [dependenciesStatus, setDependenciesStatus] = useState<PythonDependenciesStatus>()
@@ -62,6 +123,12 @@ function App(): React.JSX.Element {
   const [entryOutput, setEntryOutput] = useState('')
   const [progress, setProgress] = useState<PythonProgress>()
   const [working, setWorking] = useState(false)
+  const [models, setModels] = useState<SupportedModel[]>([])
+  const [modelStatuses, setModelStatuses] = useState<Record<string, ModelStatus>>({})
+  const [modelProgress, setModelProgress] = useState<ModelProgressEvent>()
+  const [modelWorking, setModelWorking] = useState(false)
+  const [selectedQuantizations, setSelectedQuantizations] = useState<Record<string, string>>({})
+  const [customModelId, setCustomModelId] = useState('')
 
   useEffect(() => {
     let active = true
@@ -134,6 +201,34 @@ function App(): React.JSX.Element {
       setEntryOutput((previous) => `${previous}${output.text}`)
     })
 
+    void window.api
+      .listModels()
+      .then((list) => {
+        const items = (list as SupportedModel[]) ?? []
+        if (!active) return
+        setModels(items)
+        for (const item of items) {
+          const repo = getQuantizationRepo(item, getDefaultQuantizationId(item))
+          if (!repo) continue
+          void window.api
+            .getModelStatus(repo)
+            .then((nextStatus) => {
+              if (active) {
+                setModelStatuses((previous) => ({
+                  ...previous,
+                  [repo]: nextStatus as ModelStatus
+                }))
+              }
+            })
+            .catch(() => undefined)
+        }
+      })
+      .catch(() => undefined)
+
+    const unsubscribeModelProgress = window.api.onModelProgress((nextProgress) => {
+      setModelProgress(nextProgress as ModelProgressEvent)
+    })
+
     return () => {
       active = false
       unsubscribeStatus()
@@ -141,6 +236,7 @@ function App(): React.JSX.Element {
       unsubscribeDependenciesStatus()
       unsubscribeEntryStatus()
       unsubscribeEntryOutput()
+      unsubscribeModelProgress()
     }
   }, [])
 
@@ -194,6 +290,79 @@ function App(): React.JSX.Element {
         running: false,
         message: error instanceof Error ? error.message : String(error)
       })
+    }
+  }
+
+  function emptyModelStatus(modelId: string): ModelStatus {
+    return {
+      ok: false,
+      exists: false,
+      healthy: false,
+      valid: false,
+      state: 'missing',
+      modelId,
+      rootDir: '',
+      files: 0,
+      details: { missing: [], mismatches: [] }
+    }
+  }
+
+  async function downloadModel(modelId: string): Promise<void> {
+    const id = modelId.trim()
+    if (!id) {
+      return
+    }
+    setModelWorking(true)
+    setModelProgress(undefined)
+    try {
+      const next = await window.api.ensureModel(id)
+      setModelStatuses((previous) => ({ ...previous, [id]: next as ModelStatus }))
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      setModelStatuses((previous) => ({
+        ...previous,
+        [id]: {
+          ...(previous[id] ?? emptyModelStatus(id)),
+          ok: false,
+          healthy: false,
+          valid: false,
+          state: 'invalid',
+          message
+        }
+      }))
+    } finally {
+      setModelWorking(false)
+      setModelProgress(undefined)
+    }
+  }
+
+  async function removeModel(modelId: string): Promise<void> {
+    const id = modelId.trim()
+    if (!id) {
+      return
+    }
+    setModelWorking(true)
+    try {
+      await window.api.removeModel(id)
+      setModelStatuses((previous) => ({
+        ...previous,
+        [id]: {
+          ...(previous[id] ?? emptyModelStatus(id)),
+          ...emptyModelStatus(id),
+          message: 'Model removed.'
+        }
+      }))
+    } catch (error) {
+      setModelStatuses((previous) => ({
+        ...previous,
+        [id]: {
+          ...(previous[id] ?? emptyModelStatus(id)),
+          state: 'invalid',
+          message: error instanceof Error ? error.message : String(error)
+        }
+      }))
+    } finally {
+      setModelWorking(false)
     }
   }
 
@@ -268,6 +437,163 @@ function App(): React.JSX.Element {
             )}
           </section>
         )}
+        <section className="mt-3 rounded-xl border border-neutral-800 bg-neutral-900 p-4">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <p className="text-sm text-neutral-400">Hugging Face models</p>
+              <p className="mt-1 font-medium">mlx-community OCR models</p>
+            </div>
+            {modelProgress?.percent !== undefined && (
+              <span className="text-sm font-medium text-sky-300">{modelProgress.percent}%</span>
+            )}
+          </div>
+
+          <div className="mt-3 space-y-2">
+            {models.map((model) => {
+              const selectedQuantizationId =
+                selectedQuantizations[model.name] ?? getDefaultQuantizationId(model)
+              const repo = getQuantizationRepo(model, selectedQuantizationId)
+              const modelStatus = modelStatuses[repo]
+              const isReady = modelStatus?.ok === true
+              return (
+                <div
+                  key={model.name}
+                  className="rounded-lg border border-neutral-800 bg-neutral-950 p-3"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium">{model.name}</p>
+                      <p className="truncate text-xs text-neutral-500">{repo}</p>
+                      <p className="mt-1 line-clamp-2 text-xs text-neutral-400">
+                        {model.description}
+                      </p>
+                    </div>
+                    <span
+                      className={`mt-1 h-2.5 w-2.5 shrink-0 rounded-full ${
+                        isReady ? 'bg-emerald-400' : 'bg-amber-400'
+                      }`}
+                    />
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                    <select
+                      value={selectedQuantizationId}
+                      onChange={(event) => {
+                        const quantizationId = event.target.value
+                        setSelectedQuantizations((previous) => ({
+                          ...previous,
+                          [model.name]: quantizationId
+                        }))
+                        const nextRepo = getQuantizationRepo(model, quantizationId)
+                        void window.api
+                          .getModelStatus(nextRepo)
+                          .then((nextStatus) => {
+                            setModelStatuses((previous) => ({
+                              ...previous,
+                              [nextRepo]: nextStatus as ModelStatus
+                            }))
+                          })
+                          .catch(() => undefined)
+                      }}
+                      className="rounded-md border border-neutral-700 bg-neutral-900 px-2 py-1.5 text-xs font-medium text-neutral-100 focus:border-sky-500 focus:outline-none"
+                    >
+                      {model.quantizations.map((quantization) => (
+                        <option key={quantization.id} value={quantization.id}>
+                          {quantization.label}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="text-neutral-400">
+                      {isReady
+                        ? 'Downloaded'
+                        : modelStatus?.state === 'invalid'
+                          ? 'Needs repair'
+                          : 'Not downloaded'}
+                    </span>
+                    {modelStatus?.totalBytes !== undefined && (
+                      <span className="text-neutral-500">
+                        {formatBytes(modelStatus.totalBytes)}
+                      </span>
+                    )}
+                    <div className="ml-auto flex gap-2">
+                      <button
+                        type="button"
+                        disabled={modelWorking}
+                        onClick={() => void downloadModel(repo)}
+                        className="rounded-md bg-sky-600 px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {modelWorking && modelProgress?.modelId === repo
+                          ? 'Working...'
+                          : isReady
+                            ? 'Re-check'
+                            : 'Download'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={modelWorking}
+                        onClick={() => void removeModel(repo)}
+                        className="rounded-md border border-neutral-700 px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                  {modelStatus?.message && (
+                    <p className="mt-2 break-words text-xs text-neutral-400">
+                      {modelStatus.message}
+                    </p>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+
+          {modelProgress && (
+            <div className="mt-3">
+              <div className="flex items-center justify-between gap-3 text-xs text-sky-300">
+                <span className="break-all">{modelProgress.message}</span>
+                {modelProgress.percent !== undefined && <span>{modelProgress.percent}%</span>}
+              </div>
+              {modelProgress.percent !== undefined && (
+                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-neutral-800">
+                  <div
+                    className="h-full rounded-full bg-sky-500 transition-all"
+                    style={{ width: `${modelProgress.percent}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="mt-3 flex gap-2">
+            <input
+              type="text"
+              value={customModelId}
+              onChange={(event) => setCustomModelId(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  void downloadModel(customModelId)
+                }
+              }}
+              placeholder="owner/model-name (e.g. mlx-community/Qwen2-VL-2B-Instruct-8bit)"
+              className="min-w-0 flex-1 rounded-md border border-neutral-700 bg-neutral-950 px-3 py-2 text-sm text-neutral-100 placeholder:text-neutral-500 focus:border-sky-500 focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={modelWorking || !customModelId.trim()}
+              onClick={() => void downloadModel(customModelId)}
+              className="shrink-0 rounded-md border border-neutral-700 px-3 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Check / Download
+            </button>
+          </div>
+          {customModelId.trim() && modelStatuses[customModelId.trim()] && (
+            <p className="mt-2 break-words text-xs text-neutral-400">
+              {modelStatuses[customModelId.trim()].message ??
+                `Model "${customModelId.trim()}" is ready.`}
+            </p>
+          )}
+        </section>
+
         <div className="mt-4 flex flex-wrap gap-3">
           <button
             type="button"
