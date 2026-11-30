@@ -29,6 +29,16 @@ import {
 let mainWindow: BrowserWindow | undefined
 let managedPythonProcess: ChildProcess | undefined
 
+interface PendingPythonRequest {
+  resolve: (value: unknown) => void
+  reject: (reason: Error) => void
+  timeout: NodeJS.Timeout
+}
+
+const pendingPythonRequests = new Map<string, PendingPythonRequest>()
+let pythonStdoutBuffer = ''
+let pythonRequestCounter = 0
+
 interface PythonEntryStatus {
   running: boolean
   pid?: number
@@ -82,6 +92,105 @@ function getPythonEntryStatus(
     pid: processStatus.pid,
     message: 'Python entry is running.'
   }
+}
+
+function rejectPendingPythonRequests(message: string): void {
+  for (const [id, pending] of pendingPythonRequests) {
+    clearTimeout(pending.timeout)
+    pending.reject(new Error(message))
+    pendingPythonRequests.delete(id)
+  }
+}
+
+function handleManagedPythonStdout(chunk: Buffer): void {
+  pythonStdoutBuffer += chunk.toString()
+  let newlineIndex = pythonStdoutBuffer.indexOf('\n')
+
+  while (newlineIndex >= 0) {
+    const line = pythonStdoutBuffer.slice(0, newlineIndex).trim()
+    pythonStdoutBuffer = pythonStdoutBuffer.slice(newlineIndex + 1)
+    newlineIndex = pythonStdoutBuffer.indexOf('\n')
+
+    if (!line) {
+      continue
+    }
+
+    try {
+      const payload = JSON.parse(line) as {
+        id?: unknown
+        event?: unknown
+      }
+      if (payload.id !== undefined && payload.id !== null) {
+        const id = String(payload.id)
+        const pending = pendingPythonRequests.get(id)
+        if (pending) {
+          clearTimeout(pending.timeout)
+          pendingPythonRequests.delete(id)
+          const result = payload as unknown
+          if (
+            typeof payload === 'object' &&
+            payload !== null &&
+            'ok' in payload &&
+            (payload as { ok?: unknown }).ok === true
+          ) {
+            pending.resolve(result)
+          } else {
+            const error =
+              'error' in payload && typeof (payload as { error?: unknown }).error === 'string'
+                ? (payload as { error: string }).error
+                : 'The Python entry returned an error.'
+            pending.reject(new Error(error))
+          }
+          continue
+        }
+      }
+
+      mainWindow?.webContents.send('python:entry-output', {
+        stream: 'stdout',
+        text: `${line}\n`
+      })
+    } catch {
+      mainWindow?.webContents.send('python:entry-output', {
+        stream: 'stdout',
+        text: `${line}\n`
+      })
+    }
+  }
+}
+
+async function invokeManagedPythonEntry(request: Record<string, unknown>): Promise<unknown> {
+  if (
+    !managedPythonProcess ||
+    managedPythonProcess.exitCode !== null ||
+    managedPythonProcess.signalCode !== null
+  ) {
+    await startManagedPythonEntry([])
+  }
+
+  const child = managedPythonProcess
+  if (!child?.stdin) {
+    throw new Error('The Python entry stdin is unavailable.')
+  }
+  const childStdin = child.stdin
+
+  const id = `ocr1-${Date.now()}-${++pythonRequestCounter}`
+  const payload = { ...request, id }
+
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      pendingPythonRequests.delete(id)
+      reject(new Error('The Python entry request timed out.'))
+    }, 30 * 60_000)
+    pendingPythonRequests.set(id, { resolve, reject, timeout })
+
+    try {
+      childStdin.write(`${JSON.stringify(payload)}\n`, 'utf8')
+    } catch (error) {
+      clearTimeout(timeout)
+      pendingPythonRequests.delete(id)
+      reject(error instanceof Error ? error : new Error(String(error)))
+    }
+  })
 }
 
 async function ensureManagedPython(force = false): Promise<PythonEnvironmentEnsureResult> {
@@ -154,17 +263,18 @@ async function startManagedPythonEntry(args: string[] = []): Promise<PythonEntry
     cwd: pythonDirectory,
     env: {
       ...process.env,
-      PYTHONUNBUFFERED: '1'
+      PYTHONUNBUFFERED: '1',
+      HF_HUB_OFFLINE: '1',
+      TRANSFORMERS_OFFLINE: '1',
+      HF_HUB_DISABLE_TELEMETRY: '1'
     },
-    stdio: ['ignore', 'pipe', 'pipe']
+    stdio: ['pipe', 'pipe', 'pipe']
   })
   managedPythonProcess = child
+  pythonStdoutBuffer = ''
 
   child.stdout?.on('data', (chunk: Buffer) => {
-    mainWindow?.webContents.send('python:entry-output', {
-      stream: 'stdout',
-      text: chunk.toString()
-    })
+    handleManagedPythonStdout(chunk)
   })
   child.stderr?.on('data', (chunk: Buffer) => {
     mainWindow?.webContents.send('python:entry-output', {
@@ -173,6 +283,7 @@ async function startManagedPythonEntry(args: string[] = []): Promise<PythonEntry
     })
   })
   child.on('error', (error) => {
+    rejectPendingPythonRequests(`Python entry failed: ${error.message}`)
     mainWindow?.webContents.send('python:entry-status', {
       running: false,
       message: `Python entry failed to start: ${error.message}`
@@ -182,6 +293,10 @@ async function startManagedPythonEntry(args: string[] = []): Promise<PythonEntry
     if (managedPythonProcess === child) {
       managedPythonProcess = undefined
     }
+    pythonStdoutBuffer = ''
+    rejectPendingPythonRequests(
+      `The Python entry stopped with exit code ${exitCode ?? 'unknown'}${signal ? ` (${signal})` : ''}.`
+    )
     mainWindow?.webContents.send('python:entry-status', {
       running: false,
       exitCode,
@@ -302,6 +417,85 @@ app.whenReady().then(() => {
       throw new Error('Python arguments must be an array of strings.')
     }
     return runPythonEnvironment(getManagedPythonRoot(), args)
+  })
+  ipcMain.handle('python:invoke', (_, request: unknown) => {
+    if (
+      typeof request !== 'object' ||
+      request === null ||
+      Array.isArray(request) ||
+      typeof (request as { action?: unknown }).action !== 'string'
+    ) {
+      throw new Error('Python invoke request must be an object with an action.')
+    }
+    return invokeManagedPythonEntry(request as Record<string, unknown>)
+  })
+  ipcMain.handle('python:load-model', (_, modelPath: unknown) => {
+    const path =
+      typeof modelPath === 'string'
+        ? modelPath
+        : typeof modelPath === 'object' &&
+            modelPath !== null &&
+            typeof (modelPath as { modelPath?: unknown }).modelPath === 'string'
+          ? (modelPath as { modelPath: string }).modelPath
+          : undefined
+    if (!path?.trim()) {
+      throw new Error('A local model path is required.')
+    }
+    return invokeManagedPythonEntry({
+      action: 'load',
+      model_path: path.trim()
+    })
+  })
+  ipcMain.handle('python:run-ocr', (_, request: unknown) => {
+    if (typeof request !== 'object' || request === null || Array.isArray(request)) {
+      throw new Error('OCR request must be an object.')
+    }
+    const payload = request as {
+      modelPath?: unknown
+      model_path?: unknown
+      imagePath?: unknown
+      image_path?: unknown
+      prompt?: unknown
+      maxTokens?: unknown
+      max_tokens?: unknown
+      temperature?: unknown
+    }
+    const modelPath =
+      typeof payload.modelPath === 'string'
+        ? payload.modelPath
+        : typeof payload.model_path === 'string'
+          ? payload.model_path
+          : undefined
+    const imagePath =
+      typeof payload.imagePath === 'string'
+        ? payload.imagePath
+        : typeof payload.image_path === 'string'
+          ? payload.image_path
+          : undefined
+    if (!modelPath?.trim()) {
+      throw new Error('A local model path is required.')
+    }
+    if (!imagePath?.trim()) {
+      throw new Error('A local image path is required.')
+    }
+
+    const invokePayload: Record<string, unknown> = {
+      action: 'ocr',
+      model_path: modelPath.trim(),
+      image: imagePath.trim()
+    }
+    if (typeof payload.prompt === 'string') {
+      invokePayload.prompt = payload.prompt
+    }
+    if (typeof payload.maxTokens === 'number') {
+      invokePayload.max_tokens = payload.maxTokens
+    } else if (typeof payload.max_tokens === 'number') {
+      invokePayload.max_tokens = payload.max_tokens
+    }
+    if (typeof payload.temperature === 'number') {
+      invokePayload.temperature = payload.temperature
+    }
+    return invokeManagedPythonEntry(invokePayload)
   })
 
   ipcMain.handle('model:list', () => getSupportedModels())

@@ -12,6 +12,16 @@ const api = {
   repairPythonDependencies: () => ipcRenderer.invoke('python:repair-dependencies'),
   removePythonDependencies: () => ipcRenderer.invoke('python:remove-dependencies'),
   runPython: (args: string[]) => ipcRenderer.invoke('python:run', args),
+  invokePythonEntry: (request: Record<string, unknown>) =>
+    ipcRenderer.invoke('python:invoke', request),
+  loadLocalModel: (modelPath: string) => ipcRenderer.invoke('python:load-model', modelPath),
+  runLocalOCR: (modelPath: string, imagePath: string, prompt?: string, maxTokens?: number) =>
+    ipcRenderer.invoke('python:run-ocr', {
+      modelPath,
+      imagePath,
+      prompt,
+      maxTokens
+    }),
   startPythonEntry: (args: string[] = []) => ipcRenderer.invoke('python:start-entry', args),
   stopPythonEntry: () => ipcRenderer.invoke('python:stop-entry'),
   getPythonEntryStatus: () => ipcRenderer.invoke('python:get-entry-status'),

@@ -129,6 +129,8 @@ function App(): React.JSX.Element {
   const [modelWorking, setModelWorking] = useState(false)
   const [selectedQuantizations, setSelectedQuantizations] = useState<Record<string, string>>({})
   const [customModelId, setCustomModelId] = useState('')
+  const [modelLoadingId, setModelLoadingId] = useState<string>()
+  const [loadedModelPaths, setLoadedModelPaths] = useState<Record<string, string>>({})
 
   useEffect(() => {
     let active = true
@@ -366,6 +368,40 @@ function App(): React.JSX.Element {
     }
   }
 
+  async function loadLocalModel(modelStatus: ModelStatus): Promise<void> {
+    if (!modelStatus.ok || !modelStatus.rootDir) {
+      return
+    }
+
+    setModelLoadingId(modelStatus.rootDir)
+    try {
+      const response = (await window.api.loadLocalModel(modelStatus.rootDir)) as {
+        ok?: boolean
+        error?: string
+        result?: { model_path?: string }
+      }
+      if (response.ok) {
+        const loadedPath = response.result?.model_path ?? modelStatus.rootDir
+        setLoadedModelPaths((previous) => ({
+          ...previous,
+          [modelStatus.rootDir]: loadedPath
+        }))
+        setEntryOutput((previous) => `${previous}Loaded local model: ${loadedPath}\n`)
+      } else {
+        setEntryOutput(
+          (previous) => `${previous}Model load failed: ${response.error ?? 'Unknown error'}\n`
+        )
+      }
+    } catch (error) {
+      setEntryOutput(
+        (previous) =>
+          `${previous}Model load failed: ${error instanceof Error ? error.message : String(error)}\n`
+      )
+    } finally {
+      setModelLoadingId(undefined)
+    }
+  }
+
   const statusText =
     status?.state === 'ready'
       ? `Python ${status.version ?? status.expectedVersion} ready`
@@ -515,6 +551,20 @@ function App(): React.JSX.Element {
                       </span>
                     )}
                     <div className="ml-auto flex gap-2">
+                      {isReady && (
+                        <button
+                          type="button"
+                          disabled={modelLoadingId !== undefined}
+                          onClick={() => void loadLocalModel(modelStatus)}
+                          className="rounded-md border border-emerald-700 px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {modelLoadingId === modelStatus.rootDir
+                            ? 'Loading...'
+                            : loadedModelPaths[modelStatus.rootDir]
+                              ? 'Loaded locally'
+                              : 'Load locally'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={modelWorking}

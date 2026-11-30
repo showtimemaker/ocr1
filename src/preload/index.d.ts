@@ -95,6 +95,16 @@ export type ModelStatus = {
   message?: string
 }
 
+export type PythonInvokeRequest = Record<string, unknown>
+
+export type PythonInvokeResult = {
+  id?: string
+  ok: boolean
+  action?: string
+  result?: unknown
+  error?: string
+}
+
 declare global {
   interface Window {
     electron: ElectronAPI
