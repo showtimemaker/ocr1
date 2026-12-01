@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 
 type PythonStatus = {
   ok: boolean
@@ -116,6 +116,8 @@ type OCRBlock = {
   id: string
   page: number
   label: string
+  level?: number
+  mergePrev?: boolean
   text: string
   x: number
   y: number
@@ -184,6 +186,241 @@ function fileExtension(filePath: string): string {
 
 function isPdf(filePath: string): boolean {
   return fileExtension(filePath) === 'pdf'
+}
+
+function baseOCRLabel(label: string): string {
+  const normalized = label.trim().toLowerCase()
+  for (const prefix of ['append_', 'cross_']) {
+    if (normalized.startsWith(prefix)) return normalized.slice(prefix.length)
+  }
+  return normalized
+}
+
+function formatOCRLabel(label: string): string {
+  const normalized = label.trim().replace(/_/g, ' ')
+  if (!normalized) return 'Text'
+  return normalized.replace(/\b\w/g, (character) => character.toUpperCase())
+}
+
+function decodeHtmlEntities(value: string): string {
+  if (typeof document === 'undefined') return value
+  const textarea = document.createElement('textarea')
+  textarea.innerHTML = value
+  return textarea.value
+}
+
+function stripHtml(value: string): string {
+  return decodeHtmlEntities(
+    value
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+  )
+}
+
+function parseHtmlTable(tableHtml: string): {
+  rows: { header: boolean; cells: string[] }[]
+} {
+  const rows: { header: boolean; cells: string[] }[] = []
+  const rowMatches = tableHtml.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)
+  for (const rowMatch of rowMatches) {
+    const rowHtml = rowMatch[1]
+    const cells: string[] = []
+    let header = false
+    const cellMatches = rowHtml.matchAll(/<(th|td)\b[^>]*>([\s\S]*?)<\/\1>/gi)
+    for (const cellMatch of cellMatches) {
+      if (cellMatch[1].toLowerCase() === 'th') header = true
+      cells.push(stripHtml(cellMatch[2]))
+    }
+    if (cells.length > 0) rows.push({ header, cells })
+  }
+  return { rows }
+}
+
+function renderInlineText(value: string): React.ReactNode {
+  const pieces = value.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
+  return pieces.map((piece, index) => {
+    if (piece.startsWith('**') && piece.endsWith('**')) {
+      return <strong key={index}>{piece.slice(2, -2)}</strong>
+    }
+    if (piece.startsWith('`') && piece.endsWith('`')) {
+      return (
+        <code
+          key={index}
+          className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[0.9em] text-slate-800"
+        >
+          {piece.slice(1, -1)}
+        </code>
+      )
+    }
+    return <React.Fragment key={index}>{piece}</React.Fragment>
+  })
+}
+
+function renderRichOCRText(text: string): React.ReactNode {
+  const elements: React.ReactNode[] = []
+  const mixedPattern =
+    /\$\$([\s\S]*?)\$\$|<table\b[^>]*>[\s\S]*?<\/table>|```(?:[a-zA-Z0-9_-]+)?\n([\s\S]*?)```/gi
+  let cursor = 0
+  let match: RegExpExecArray | null
+  let elementIndex = 0
+
+  function appendPlainText(value: string): void {
+    if (!value.trim()) return
+    const paragraphs: React.ReactNode[] = []
+    let lines: string[] = []
+
+    const flushLines = (): void => {
+      if (lines.length === 0) return
+      paragraphs.push(
+        <p key={`paragraph-${elementIndex}-${paragraphs.length}`} className="leading-7">
+          {renderInlineText(lines.join('\n'))}
+        </p>
+      )
+      lines = []
+    }
+
+    for (const line of value.replace(/\r/g, '').split('\n')) {
+      const heading = line.match(/^(#{1,6})\s+(.+)$/)
+      if (heading) {
+        flushLines()
+        const level = heading[1].length
+        const content = heading[2]
+        if (level === 1) {
+          paragraphs.push(
+            <h1
+              key={`heading-${elementIndex}-${paragraphs.length}`}
+              className="mb-3 mt-2 text-2xl font-bold text-slate-950"
+            >
+              {renderInlineText(content)}
+            </h1>
+          )
+        } else if (level === 2) {
+          paragraphs.push(
+            <h2
+              key={`heading-${elementIndex}-${paragraphs.length}`}
+              className="mb-2 mt-4 text-xl font-semibold text-slate-900"
+            >
+              {renderInlineText(content)}
+            </h2>
+          )
+        } else if (level === 3) {
+          paragraphs.push(
+            <h3
+              key={`heading-${elementIndex}-${paragraphs.length}`}
+              className="mb-2 mt-3 text-base font-semibold text-slate-900"
+            >
+              {renderInlineText(content)}
+            </h3>
+          )
+        } else {
+          paragraphs.push(
+            <h4
+              key={`heading-${elementIndex}-${paragraphs.length}`}
+              className="mb-1 mt-2 text-sm font-semibold text-slate-800"
+            >
+              {renderInlineText(content)}
+            </h4>
+          )
+        }
+      } else if (/^[-*]\s+/.test(line)) {
+        flushLines()
+        paragraphs.push(
+          <div key={`list-${elementIndex}-${paragraphs.length}`} className="flex gap-2 leading-7">
+            <span className="mt-[11px] h-1.5 w-1.5 shrink-0 rounded-full bg-slate-500" />
+            <span>{renderInlineText(line.replace(/^[-*]\s+/, ''))}</span>
+          </div>
+        )
+      } else if (/^\d+\.\s+/.test(line)) {
+        flushLines()
+        paragraphs.push(
+          <div key={`ordered-${elementIndex}-${paragraphs.length}`} className="leading-7">
+            {renderInlineText(line)}
+          </div>
+        )
+      } else if (/^-{3,}$/.test(line)) {
+        flushLines()
+        paragraphs.push(
+          <hr key={`rule-${elementIndex}-${paragraphs.length}`} className="my-3 border-slate-200" />
+        )
+      } else if (!line.trim()) {
+        flushLines()
+      } else {
+        lines.push(line)
+      }
+    }
+    flushLines()
+    elements.push(
+      <div key={`text-${elementIndex++}`} className="space-y-1 text-sm text-slate-700">
+        {paragraphs}
+      </div>
+    )
+  }
+
+  while ((match = mixedPattern.exec(text)) !== null) {
+    appendPlainText(text.slice(cursor, match.index))
+    const matchText = match[0]
+    if (matchText.toLowerCase().startsWith('<table')) {
+      const table = parseHtmlTable(matchText)
+      elements.push(
+        <div
+          key={`table-${elementIndex++}`}
+          className="my-3 max-w-full overflow-auto rounded-lg border border-slate-200"
+        >
+          <table className="w-full border-collapse text-left text-xs text-slate-700">
+            <tbody>
+              {table.rows.map((row, rowIndex) => (
+                <tr key={rowIndex} className={rowIndex % 2 === 0 ? 'bg-slate-50' : 'bg-white'}>
+                  {row.cells.map((cell, cellIndex) =>
+                    row.header ? (
+                      <th
+                        key={cellIndex}
+                        className="border-b border-r border-slate-200 px-3 py-2 font-semibold text-slate-800 last:border-r-0"
+                      >
+                        {renderInlineText(cell)}
+                      </th>
+                    ) : (
+                      <td
+                        key={cellIndex}
+                        className="border-b border-r border-slate-200 px-3 py-2 last:border-r-0"
+                      >
+                        {renderInlineText(cell)}
+                      </td>
+                    )
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )
+    } else {
+      if (matchText.startsWith('```')) {
+        const code = (match[2] ?? '').replace(/\n$/, '')
+        elements.push(
+          <pre
+            key={`code-${elementIndex++}`}
+            className="my-3 overflow-x-auto rounded-lg border border-slate-700 bg-slate-950 px-4 py-3 font-mono text-xs leading-6 text-slate-100"
+          >
+            {code}
+          </pre>
+        )
+      } else {
+        const formula = (match[1] ?? '').trim()
+        elements.push(
+          <div
+            key={`formula-${elementIndex++}`}
+            className="my-3 overflow-x-auto rounded-lg border border-violet-200 bg-violet-50 px-4 py-3 text-center font-mono text-sm text-violet-950"
+          >
+            {formula}
+          </div>
+        )
+      }
+    }
+    cursor = match.index + matchText.length
+  }
+  appendPlainText(text.slice(cursor))
+  return <div className="space-y-2">{elements}</div>
 }
 
 function DocumentIcon({ className = 'h-5 w-5' }: { className?: string }): React.JSX.Element {
@@ -1233,12 +1470,13 @@ function App(): React.JSX.Element {
           <div className="relative mt-4 flex-1 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
             {ocrText || ocrPreviews.length > 0 ? (
               resultView === 'text' ? (
-                <textarea
-                  readOnly
-                  value={ocrText}
-                  spellCheck={false}
-                  className="h-full w-full resize-none border-0 bg-white px-5 py-4 font-mono text-[12px] leading-6 text-slate-800 outline-none"
-                />
+                <div className="h-full overflow-auto bg-white px-6 py-5">
+                  {ocrText ? (
+                    renderRichOCRText(ocrText)
+                  ) : (
+                    <p className="text-sm text-slate-400">No rendered text.</p>
+                  )}
+                </div>
               ) : (
                 <div className="flex min-h-0 flex-col bg-slate-50">
                   {ocrPreviews.length > 0 && (
@@ -1280,13 +1518,35 @@ function App(): React.JSX.Element {
                             <button
                               key={block.id}
                               type="button"
-                              title={block.text || block.label}
-                              aria-label={`Copy ${block.label || 'OCR'} text: ${block.text}`}
+                              title={[
+                                formatOCRLabel(block.label),
+                                block.level ? `Level ${block.level}` : '',
+                                block.text
+                              ]
+                                .filter(Boolean)
+                                .join(' - ')}
+                              aria-label={`Copy ${formatOCRLabel(block.label)} text: ${block.text}`}
                               onClick={() => void copyBlock(block)}
                               className={`absolute cursor-pointer border-2 transition ${
                                 selectedBlockId === block.id
                                   ? 'border-emerald-500 bg-emerald-400/25'
-                                  : 'border-sky-500/80 bg-sky-400/10 hover:border-sky-600 hover:bg-sky-400/20'
+                                  : baseOCRLabel(block.label) === 'title'
+                                    ? 'border-violet-600/90 bg-violet-400/10 hover:bg-violet-400/20'
+                                    : baseOCRLabel(block.label) === 'table'
+                                      ? 'border-emerald-600/90 bg-emerald-400/10 hover:bg-emerald-400/20'
+                                      : baseOCRLabel(block.label) === 'equation' ||
+                                          baseOCRLabel(block.label) === 'formula'
+                                        ? 'border-amber-600/90 bg-amber-400/10 hover:bg-amber-400/20'
+                                        : baseOCRLabel(block.label) === 'image' ||
+                                            baseOCRLabel(block.label) === 'figure' ||
+                                            baseOCRLabel(block.label) === 'chart' ||
+                                            baseOCRLabel(block.label) === 'seal'
+                                          ? 'border-pink-600/90 bg-pink-400/10 hover:bg-pink-400/20'
+                                          : baseOCRLabel(block.label) === 'header' ||
+                                              baseOCRLabel(block.label) === 'footer' ||
+                                              baseOCRLabel(block.label) === 'page_number'
+                                            ? 'border-slate-500/90 bg-slate-400/10 hover:bg-slate-400/20'
+                                            : 'border-sky-500/80 bg-sky-400/10 hover:border-sky-600 hover:bg-sky-400/20'
                               }`}
                               style={{
                                 left: `${block.x}%`,

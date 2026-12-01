@@ -169,24 +169,32 @@ def build_preview_pages(paths: list[str], output_dir: str) -> tuple[list[str], l
 
 
 def parse_coordinate_values(value: str) -> list[list[float]]:
+    text = value.strip().replace("，", ",").replace("、", ",")
     try:
-        parsed = ast.literal_eval(value.strip())
+        parsed = ast.literal_eval(text)
     except (SyntaxError, ValueError):
-        return []
-
-    if not isinstance(parsed, (list, tuple)):
-        return []
-    if len(parsed) == 4 and all(isinstance(item, (int, float)) for item in parsed):
-        parsed = [parsed]
+        parsed = None
 
     boxes: list[list[float]] = []
-    for box in parsed:
+    if isinstance(parsed, (list, tuple)):
         if (
-            isinstance(box, (list, tuple))
-            and len(box) == 4
-            and all(isinstance(item, (int, float)) for item in box)
+            len(parsed) >= 4
+            and all(isinstance(item, (int, float)) for item in parsed)
         ):
-            boxes.append([float(item) for item in box])
+            boxes.append([float(item) for item in parsed[:4]])
+        else:
+            for box in parsed:
+                if (
+                    isinstance(box, (list, tuple))
+                    and len(box) >= 4
+                    and all(isinstance(item, (int, float)) for item in box)
+                ):
+                    boxes.append([float(item) for item in box[:4]])
+
+    if not boxes:
+        numbers = re.findall(r"-?\d+(?:\.\d+)?", text)
+        for index in range(0, len(numbers) - 3, 4):
+            boxes.append([float(item) for item in numbers[index:index + 4]])
     return boxes
 
 
@@ -208,123 +216,476 @@ def parse_ocr_structure(raw_text: str) -> dict[str, Any]:
     if not isinstance(raw_text, str):
         return {"text": "", "blocks": [], "pages": []}
 
-    raw_pages = re.split(r"<PAGE>", raw_text)
-    if raw_text.startswith("<PAGE>"):
-        raw_pages = raw_pages[1:]
-    if not raw_pages:
-        raw_pages = [raw_text]
+    page_pattern = re.compile(r"<\s*/?\s*PAGE(?:\s*\d*)?\s*>", re.I)
+    fork_pattern = re.compile(r"<\s*/?\s*FORK\s*>", re.I)
+    merge_pattern = re.compile(r"<\s*/?\s*MERGE\s*>", re.I)
+    level_pattern = re.compile(r"<\s*/?\s*LEVEL\s*(\d*)\s*[>}]?", re.I)
+    stray_pattern = re.compile(
+        r"<[|｜]/?[A-Za-z_][A-Za-z0-9_]*[|｜]>"
+        r"|<\s*image\s*>"
+        r"|<\s*/?\s*PAGE(?:\s*\d*)?\s*>"
+        r"|<\s*/?\s*BLOCK\s*>"
+        r"|<\s*/?\s*FORK\s*>"
+        r"|<\s*/?\s*LEVEL\s*\d*\s*[>}]?"
+        r"|<\s*/?\s*MERGE\s*>",
+        re.I,
+    )
 
-    blocks: list[dict[str, Any]] = []
-    clean_pages: list[str] = []
-
-    modern_pattern = re.compile(
-        r"<BLOCK>\s*([A-Za-z_][\w-]*)\s*\[([^\]]+)\]<FORK>",
-        re.DOTALL,
+    block_pattern = re.compile(
+        r"<\s*BLOCK\s*>\s*([A-Za-z_][A-Za-z0-9_]*)",
+        re.I,
     )
     legacy_marker_pattern = re.compile(
-        r"<\|ref\|>(.*?)<\|/ref\|><\|det\|>\s*(.*?)\s*<\|/det\|>",
-        re.DOTALL,
+        r"<\|ref\|>\s*(.*?)\s*<\|/ref\|>"
+        r"<\|det\|>\s*(.*?)\s*<\|/det\|>",
+        re.I | re.DOTALL,
     )
     legacy_det_pattern = re.compile(
-        r"<\|det\|>\s*([A-Za-z_][\w-]*)\s*(\[[^\]]+\])\s*<\|/det\|>",
-        re.DOTALL,
+        r"<\|det\|>\s*([A-Za-z_][A-Za-z0-9_]*)"
+        r"\s*(\[[^\]]+\])\s*<\|/det\|>",
+        re.I | re.DOTALL,
     )
 
-    for page_index, page_text in enumerate(raw_pages, start=1):
-        page_text = page_text.strip()
-        if not page_text:
-            clean_pages.append("")
+    image_labels = {"image", "figure", "picture", "img", "chart", "seal"}
+    noise_content = {"[non-text]", "[unreadable]", "[image]", "[figure]"}
+    chain_types = {"text", "table"}
+
+    def base_type(label: str) -> str:
+        for prefix in ("append_", "cross_"):
+            if label.startswith(prefix):
+                return label[len(prefix):]
+        return label
+
+    def clean_content(content: str) -> str:
+        content = merge_pattern.sub("", content)
+        content = fork_pattern.sub("", content)
+        content = stray_pattern.sub("", content)
+        content = re.sub(
+            r"\n\s*\[\s*-?\d+(?:\s*[,，]\s*-?\d+){3,}[^\]]*\]\s*$",
+            "",
+            content,
+        )
+        content = re.sub(r"\n{3,}", "\n\n", content)
+        content = re.sub(r"[ \t]+\n", "\n", content)
+        return content.strip()
+
+    def extract_rows(fragment: str) -> list[str]:
+        return re.findall(r"<tr\b[^>]*>.*?</tr>", fragment, re.I | re.S)
+
+    def row_key(row: str) -> tuple[int, str]:
+        text = re.sub(r"<[^>]+>", " ", row)
+        text = "".join(
+            chr(ord(char) - 0xFEE0)
+            if "\uFF01" <= char <= "\uFF5E"
+            else char
+            for char in text
+        )
+        cell_count = len(re.findall(r"<t[hd]\b", row, re.I))
+        return cell_count, "".join(text.split()).lower()
+
+    def merge_table_fragments(fragments: list[str]) -> str:
+        fragments = [fragment.strip() for fragment in fragments if fragment.strip()]
+        if not fragments:
+            return ""
+        if len(fragments) == 1:
+            return fragments[0]
+
+        base_rows = extract_rows(fragments[0])
+        if not base_rows:
+            return "\n\n".join(fragments)
+
+        output_rows = list(base_rows)
+        base_keys = [row_key(row) for row in base_rows]
+        extra: list[str] = []
+        for fragment in fragments[1:]:
+            rows = extract_rows(fragment)
+            if not rows:
+                extra.append(fragment.strip())
+                continue
+            skip = 0
+            for row in rows[:5]:
+                if skip < len(base_keys) and row_key(row) == base_keys[skip]:
+                    skip += 1
+                else:
+                    break
+            output_rows.extend(rows[skip:])
+
+        table_open = re.search(r"<table\b[^>]*>", fragments[0], re.I)
+        opening = table_open.group(0) if table_open else "<table>"
+        merged = opening + "".join(output_rows) + "</table>"
+        if extra:
+            merged += "\n\n" + "\n\n".join(extra)
+        return merged
+
+    def fix_span_attributes(content: str) -> str:
+        def replace_span(match: re.Match[str]) -> str:
+            name = match.group(1)
+            value = match.group(2)
+            try:
+                int(value)
+                return match.group(0)
+            except ValueError:
+                number = re.search(r"\d+", value)
+                return f'{name}="{number.group(0) if number else "1"}"'
+
+        return re.sub(
+            r'\b(colspan|rowspan)\s*=\s*"([^"]*)"',
+            replace_span,
+            content,
+            flags=re.I,
+        )
+
+    def fix_bare_blocks(text: str) -> str:
+        base_labels = {
+            "text",
+            "title",
+            "header",
+            "footer",
+            "page_number",
+            "image",
+            "figure",
+            "picture",
+            "chart",
+            "seal",
+            "table",
+            "image_caption",
+            "image_footnote",
+            "page_footnote",
+            "equation",
+            "formula",
+            "ref_text",
+            "aside_text",
+            "algorithm",
+        }
+        bare_labels = base_labels | {
+            f"{prefix}{label}"
+            for prefix in ("cross_", "append_")
+            for label in base_labels
+        }
+        bare_pattern = re.compile(
+            r"(?:(?<=<FORK>)|(?<=<PAGE>)|(?<=\n)|^)"
+            r"(?:<[|｜]\s*det\s*[|｜]>)?"
+            r"("
+            r"[A-Za-z_][A-Za-z0-9_]*"
+            r"(?:\s*<\s*/?\s*LEVEL\s*\d*\s*[>}]?)?\s*"
+            r"\[\s*-?\d+(?:\s*[,，]\s*-?\d+){3,}[^\]]*\]"
+            r")",
+            re.I,
+        )
+
+        def replace(match: re.Match[str]) -> str:
+            declaration = match.group(1)
+            label_match = re.match(r"[A-Za-z_][A-Za-z0-9_]*", declaration)
+            if not label_match:
+                return match.group(0)
+            if label_match.group(0).lower() not in bare_labels:
+                return match.group(0)
+            return f"<BLOCK>{declaration}"
+
+        text = bare_pattern.sub(replace, text)
+        return re.sub(r"\n\s*<FORK>\s*(?=<BLOCK>)", "\n", text, flags=re.I)
+
+    text = fix_bare_blocks((raw_text or "").strip())
+    if text.startswith("```markdown"):
+        text = text[len("```markdown"):].strip()
+    if text.endswith("```"):
+        text = text[:-3].strip()
+
+    segments = page_pattern.split(text)
+    if segments and not segments[0].strip():
+        segments = segments[1:]
+    if not segments:
+        segments = [text]
+
+    document_blocks: list[dict[str, Any]] = []
+    page_texts: list[str] = []
+
+    for page_index, segment in enumerate(segments, start=1):
+        if not segment.strip():
+            page_texts.append("")
             continue
 
-        page_clean = page_text
+        matches: list[tuple[int, int, str, int | None, str | None, str]] = []
+
+        for match in block_pattern.finditer(segment):
+            label = match.group(1).strip().lower()
+            level = None
+            box_text = None
+            fork_match = fork_pattern.search(segment, match.end())
+            if fork_match:
+                header = segment[match.end():fork_match.start()]
+                declaration_end = fork_match.end()
+            else:
+                header = segment[match.end():]
+                declaration_end = match.end()
+            level_match = level_pattern.search(header)
+            if level_match:
+                level_value = level_match.group(1)
+                level = int(level_value) if level_value.isdigit() else None
+            box_start = header.find("[")
+            box_end = header.find("]", box_start + 1) if box_start >= 0 else -1
+            box_text = header[box_start:box_end + 1] if box_start >= 0 and box_end >= 0 else None
+            matches.append((match.start(), declaration_end, label, level, box_text, "modern"))
+
+        for match in legacy_marker_pattern.finditer(segment):
+            label = match.group(1).strip().lower()
+            matches.append((match.start(), match.end(), label, None, match.group(2), "legacy"))
+
+        for match in legacy_det_pattern.finditer(segment):
+            if any(match.start() >= start and match.end() <= end for start, end, *_ in matches):
+                continue
+            label = match.group(1).strip().lower()
+            matches.append((match.start(), match.end(), label, None, match.group(2), "legacy-det"))
+
+        matches.sort(key=lambda item: item[0])
         page_blocks: list[dict[str, Any]] = []
 
-        modern_matches = list(modern_pattern.finditer(page_text))
-        for match_index, match in enumerate(modern_matches):
-            text_start = match.end()
-            text_end = (
-                modern_matches[match_index + 1].start()
-                if match_index + 1 < len(modern_matches)
-                else len(page_text)
-            )
-            block_text = page_text[text_start:text_end].strip()
-            block_text = re.sub(r"<BLOCK>|<PAGE>|<FORK>", "", block_text).strip()
-            boxes = parse_coordinate_values(match.group(2))
-            for box_index, box in enumerate(boxes):
+        if not matches:
+            content = clean_content(segment)
+            if content:
                 page_blocks.append(
                     {
-                        "id": f"{page_index}-{len(blocks) + 1}-{box_index}",
+                        "label": "__raw__",
+                        "level": None,
+                        "content": content,
                         "page": page_index,
-                        "label": match.group(1).strip(),
-                        "text": block_text,
-                        **normalize_coordinate_box(box),
+                        "merge_prev": False,
+                        "bbox": None,
+                    }
+                )
+        else:
+            for match_index, (match_start, match_end, label, level, box_text, _kind) in enumerate(matches):
+                gap = (
+                    segment[:match_start]
+                    if match_index == 0
+                    else segment[matches[match_index - 1][1]:match_start]
+                )
+                merge_prev = bool(merge_pattern.search(gap))
+                if match_index == 0:
+                    prefix = clean_content(merge_pattern.sub("", gap))
+                    if prefix:
+                        page_blocks.append(
+                            {
+                                "label": "__raw__",
+                                "level": None,
+                                "content": prefix,
+                                "page": page_index,
+                                "merge_prev": False,
+                                "bbox": None,
+                            }
+                        )
+
+                content_end = (
+                    matches[match_index + 1][0]
+                    if match_index + 1 < len(matches)
+                    else len(segment)
+                )
+                content = clean_content(segment[match_end:content_end])
+                boxes = parse_coordinate_values(box_text) if box_text else []
+                bbox = boxes[0] if boxes else None
+                page_blocks.append(
+                    {
+                        "label": label,
+                        "level": level,
+                        "content": content,
+                        "page": page_index,
+                        "merge_prev": merge_prev,
+                        "bbox": bbox,
                     }
                 )
 
-        legacy_matches = list(legacy_marker_pattern.finditer(page_text))
-        for match_index, match in enumerate(legacy_matches):
-            text_start = match.end()
-            text_end = (
-                legacy_matches[match_index + 1].start()
-                if match_index + 1 < len(legacy_matches)
-                else len(page_text)
-            )
-            block_text = page_text[text_start:text_end].strip()
-            boxes = parse_coordinate_values(match.group(2))
-            for box_index, box in enumerate(boxes):
-                page_blocks.append(
-                    {
-                        "id": f"{page_index}-{len(blocks) + 1}-{box_index}",
-                        "page": page_index,
-                        "label": match.group(1).strip(),
-                        "text": block_text,
-                        **normalize_coordinate_box(box),
-                    }
+        merged_titles: list[dict[str, Any]] = []
+        for block in page_blocks:
+            if merged_titles:
+                previous = merged_titles[-1]
+                if (
+                    block["label"] == "title"
+                    and previous["label"] == "title"
+                    and block["page"] == previous["page"]
+                    and block["level"] is not None
+                    and previous["level"] is not None
+                    and block["level"] == previous["level"]
+                ):
+                    previous["content"] = "\n".join(
+                        item for item in (previous["content"], block["content"]) if item
+                    )
+                    continue
+            merged_titles.append(block)
+
+        document_blocks.extend(merged_titles)
+        page_items: list[str] = []
+        for block in merged_titles:
+            base = "__raw__" if block["label"] == "__raw__" else base_type(block["label"])
+            content = block["content"]
+            if not content or content.lower() in noise_content:
+                continue
+            if base in image_labels:
+                page_items.append(f"[Image] {content}" if content else "[Image]")
+                continue
+            if base == "title":
+                level = max(1, int(block["level"] or 1))
+                page_items.append(f"{'#' * level} {content}")
+                continue
+            if base in {"equation", "formula"}:
+                page_items.append(
+                    content
+                    if content.startswith("$$") and content.endswith("$$")
+                    else f"$$\n{content}\n$$"
                 )
+                continue
+            if base == "algorithm":
+                page_items.append(f"```\n{content}\n```")
+                continue
+            if base in {"table", "append_table", "cross_table"}:
+                page_items.append(fix_span_attributes(content))
+                continue
+            if base in {"header", "footer", "page_number"}:
+                page_items.append(content)
+                continue
+            page_items.append(content)
+        page_texts.append("\n\n".join(page_items))
 
-        legacy_det_matches = list(legacy_det_pattern.finditer(page_text))
-        for match_index, match in enumerate(legacy_det_matches):
-            text_start = match.end()
-            text_end = (
-                legacy_det_matches[match_index + 1].start()
-                if match_index + 1 < len(legacy_det_matches)
-                else len(page_text)
-            )
-            block_text = page_text[text_start:text_end].strip()
-            boxes = parse_coordinate_values(match.group(2))
-            for box_index, box in enumerate(boxes):
-                page_blocks.append(
-                    {
-                        "id": f"{page_index}-{len(blocks) + 1}-{box_index}",
-                        "page": page_index,
-                        "label": match.group(1).strip(),
-                        "text": block_text,
-                        **normalize_coordinate_box(box),
-                    }
+    merged_document_blocks: list[dict[str, Any]] = []
+    for block in document_blocks:
+        if merged_document_blocks:
+            previous = merged_document_blocks[-1]
+            if (
+                block["label"] == "title"
+                and previous["label"] == "title"
+                and block["page"] == previous["page"]
+                and block["level"] is not None
+                and previous["level"] is not None
+                and block["level"] == previous["level"]
+            ):
+                previous["content"] = "\n".join(
+                    item for item in (previous["content"], block["content"]) if item
                 )
+                continue
+        merged_document_blocks.append(block)
 
-        page_clean = modern_pattern.sub("", page_clean)
-        page_clean = re.sub(r"<FORK>", "", page_clean)
-        page_clean = legacy_marker_pattern.sub("", page_clean)
-        page_clean = legacy_det_pattern.sub("", page_clean)
-        page_clean = re.sub(r"<PAGE>|<BLOCK>", "", page_clean)
-        page_clean = re.sub(r"\n{3,}", "\n\n", page_clean).strip()
-        clean_pages.append(page_clean)
-        blocks.extend(page_blocks)
+    parent = list(range(len(merged_document_blocks)))
 
-    clean_text = "\n\n".join(
-        page_text for page_text in clean_pages if page_text
-    )
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    def union(left: int, right: int) -> None:
+        left_root = find(left)
+        right_root = find(right)
+        if left_root != right_root:
+            parent[max(left_root, right_root)] = min(left_root, right_root)
+
+    open_chain: dict[str, int] = {}
+    for index, block in enumerate(merged_document_blocks):
+        label = block["label"]
+        base = base_type(label)
+        if label == "__raw__" or base not in chain_types:
+            continue
+        if label.startswith("append_"):
+            tail = open_chain.get(base)
+            if tail is not None:
+                union(tail, index)
+                open_chain[base] = index
+        elif label.startswith("cross_"):
+            open_chain[base] = index
+        elif base == "table":
+            open_chain[base] = index
+
+    for index, block in enumerate(merged_document_blocks):
+        if not block["merge_prev"] or index == 0:
+            continue
+        previous = merged_document_blocks[index - 1]
+        if previous["page"] != block["page"]:
+            continue
+        if (
+            block["label"] == "title"
+            or base_type(block["label"]) == "text"
+        ) and (
+            previous["label"] == "title"
+            or base_type(previous["label"]) == "text"
+        ):
+            union(index - 1, index)
+
+    groups: dict[int, list[int]] = {}
+    for index in range(len(merged_document_blocks)):
+        root = find(index)
+        groups.setdefault(root, []).append(index)
+
+    document_items: list[str] = []
+    for members in groups.values():
+        head = merged_document_blocks[members[0]]
+        base = "__raw__" if head["label"] == "__raw__" else base_type(head["label"])
+        contents = [
+            merged_document_blocks[index]["content"]
+            for index in members
+            if merged_document_blocks[index]["content"]
+            and merged_document_blocks[index]["content"].lower() not in noise_content
+        ]
+        if not contents:
+            continue
+        if base in image_labels:
+            document_items.append("\n".join(f"[Image] {content}" if content else "[Image]" for content in contents))
+            continue
+        if base == "title":
+            level = max(1, int(head["level"] or 1))
+            document_items.append(f"{'#' * level} {''.join(contents)}")
+            continue
+        if base in {"equation", "formula"}:
+            formula = "\n".join(contents).strip()
+            document_items.append(
+                formula
+                if formula.startswith("$$") and formula.endswith("$$")
+                else f"$$\n{formula}\n$$"
+            )
+            continue
+        if base == "algorithm":
+            document_items.append("```\n" + "\n".join(contents).strip() + "\n```")
+            continue
+        if base in {"table", "append_table", "cross_table"}:
+            table_text = merge_table_fragments(contents) if len(contents) > 1 else contents[0]
+            document_items.append(fix_span_attributes(table_text))
+            continue
+        document_items.append("\n".join(contents))
+
+    clean_text = "\n\n".join(item for item in document_items if item)
+    clean_text = clean_text.replace("\\coloneqq", ":=").replace("\\eqqcolon", "=:")
+    clean_text = stray_pattern.sub("", clean_text)
+    clean_text = re.sub(r"[ \t]+\n", "\n", clean_text)
+    clean_text = re.sub(r"\n{3,}", "\n\n", clean_text).strip()
     if not clean_text:
-        clean_text = raw_text.strip()
+        clean_text = clean_content(text)
+    if not page_texts:
+        page_texts = [clean_text]
 
+    blocks: list[dict[str, Any]] = []
+    block_counter = 0
+    for block in merged_document_blocks:
+        if block["bbox"] is None:
+            continue
+        block_counter += 1
+        normalized = normalize_coordinate_box(block["bbox"])
+        blocks.append(
+            {
+                "id": f"{block['page']}-{block_counter}",
+                "page": block["page"],
+                "label": block["label"],
+                "level": block["level"],
+                "mergePrev": block["merge_prev"],
+                "text": block["content"],
+                **normalized,
+            }
+        )
+
+    clean_pages = [
+        {"page": page_index, "text": page_text}
+        for page_index, page_text in enumerate(page_texts, start=1)
+    ]
     return {
         "text": clean_text,
         "blocks": blocks,
-        "pages": [
-            {"page": page_index, "text": page_text}
-            for page_index, page_text in enumerate(clean_pages, start=1)
-        ],
+        "pages": clean_pages,
     }
 
 

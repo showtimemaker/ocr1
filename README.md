@@ -14,7 +14,7 @@ An **offline OCR** desktop application powered by **open-source models** — doc
 1. Choose one or more PNG, JPG, TIFF, WebP, or PDF files.
 2. Select and download a local OCR model.
 3. Adjust the prompt or output limit if needed. The default prompt is the official model example: `Multi page parsing.`.
-4. Run OCR, then copy or save the recognized text.
+4. Run OCR. The Preview view shows the original page or OCR-rendered layout; the Text view renders titles, tables, formulas, code, lists, and other recognized content as a readable document.
 
 ## Logs
 

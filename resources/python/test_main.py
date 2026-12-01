@@ -58,6 +58,71 @@ class LocalModelProtocolTests(unittest.TestCase):
         self.assertGreater(structure["blocks"][0]["width"], 0)
         self.assertGreater(structure["blocks"][0]["height"], 0)
 
+    def test_parse_ocr_structure_renders_title_levels_and_marker_variants(self):
+        raw_text = (
+            "<PAGE><BLOCK>title<LEVEL2>[99, 126, 723, 196]<FORK>Quarterly Report"
+            "<BLOCK>text[100, 200, 900, 300]<LEVEL3><FORK>Revenue increased."
+            "<BLOCK>equation[200, 400, 800, 500]<FORK>E = mc^2"
+            "<BLOCK>table[50, 500, 950, 700]<FORK>"
+            "<table><tr><th>Year</th><th>Value</th></tr>"
+            "<tr><td>2025</td><td>100</td></tr></table>"
+        )
+
+        structure = main.parse_ocr_structure(raw_text)
+
+        self.assertIn("## Quarterly Report", structure["text"])
+        self.assertIn("Revenue increased.", structure["text"])
+        self.assertIn("$$", structure["text"])
+        self.assertIn("<table>", structure["text"])
+        title = next(block for block in structure["blocks"] if block["label"] == "title")
+        self.assertEqual(title["level"], 2)
+        text_block = next(block for block in structure["blocks"] if block["label"] == "text")
+        self.assertEqual(text_block["level"], 3)
+
+    def test_parse_ocr_structure_supports_cross_page_tables_and_merge_markers(self):
+        raw_text = (
+            "<PAGE><BLOCK>cross_table[10, 20, 990, 400]<FORK>"
+            "<table><tr><th>Item</th><th>Total</th></tr>"
+            "<tr><td>A</td><td>10</td></tr></table>"
+            "<PAGE><BLOCK>append_table[10, 20, 990, 400]<FORK>"
+            "<table><tr><th>Item</th><th>Total</th></tr>"
+            "<tr><td>B</td><td>20</td></tr></table>"
+        )
+
+        structure = main.parse_ocr_structure(raw_text)
+
+        self.assertIn("<table>", structure["text"])
+        self.assertIn("<td>A</td>", structure["text"])
+        self.assertIn("<td>B</td>", structure["text"])
+        self.assertNotIn("<BLOCK>", structure["text"])
+        self.assertNotIn("<LEVEL", structure["text"])
+        self.assertNotIn("<PAGE>", structure["text"])
+
+    def test_parse_ocr_structure_supports_more_layout_labels(self):
+        raw_text = (
+            "<PAGE>"
+            "<BLOCK>header[10, 10, 990, 50]<FORK>Document Header"
+            "<BLOCK>image[100, 100, 500, 300]<FORK>Chart caption"
+            "<BLOCK>formula[100, 350, 900, 450]<FORK>x = y + z"
+            "<BLOCK>algorithm[100, 500, 900, 700]<FORK>print('hello')"
+            "<BLOCK>aside_text[100, 720, 900, 800]<FORK>Margin note"
+            "<BLOCK>page_number[800, 950, 990, 990]<FORK>3"
+        )
+
+        structure = main.parse_ocr_structure(raw_text)
+
+        self.assertIn("Document Header", structure["text"])
+        self.assertIn("[Image] Chart caption", structure["text"])
+        self.assertIn("$$", structure["text"])
+        self.assertIn("```", structure["text"])
+        self.assertIn("Margin note", structure["text"])
+        self.assertIn("3", structure["text"])
+        labels = {block["label"] for block in structure["blocks"]}
+        self.assertTrue(
+            {"header", "image", "formula", "algorithm", "aside_text", "page_number"}
+            .issubset(labels)
+        )
+
     def test_parse_ocr_structure_splits_pages(self):
         raw_text = "<PAGE>First page<BLOCK>text[10, 20, 30, 40]<FORK>Hello<PAGE>Second page"
 
