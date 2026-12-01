@@ -286,6 +286,8 @@ function Spinner({ className = 'h-4 w-4' }: { className?: string }): React.JSX.E
   )
 }
 
+const DEFAULT_OCR_PROMPT = 'Multi page parsing.'
+
 function App(): React.JSX.Element {
   const [pythonStatus, setPythonStatus] = useState<PythonStatus>()
   const [dependenciesStatus, setDependenciesStatus] = useState<PythonDependenciesStatus>()
@@ -302,9 +304,7 @@ function App(): React.JSX.Element {
 
   const [selectedFiles, setSelectedFiles] = useState<string[]>([])
   const [selectingFiles, setSelectingFiles] = useState(false)
-  const [prompt, setPrompt] = useState(
-    'Extract all text exactly as shown. Preserve layout, reading order, tables, line breaks, and page breaks. Do not add explanations.'
-  )
+  const [prompt, setPrompt] = useState(DEFAULT_OCR_PROMPT)
   const [maxTokens, setMaxTokens] = useState(8192)
 
   const [ocrRunning, setOcrRunning] = useState(false)
@@ -889,6 +889,15 @@ function App(): React.JSX.Element {
                 <h2 className="text-sm font-semibold">Options</h2>
                 <p className="mt-0.5 text-xs text-slate-500">OCR instructions</p>
               </div>
+              {prompt !== DEFAULT_OCR_PROMPT && (
+                <button
+                  type="button"
+                  onClick={() => setPrompt(DEFAULT_OCR_PROMPT)}
+                  className="text-xs font-medium text-slate-500 hover:text-slate-800"
+                >
+                  Restore default
+                </button>
+              )}
             </div>
             <textarea
               value={prompt}

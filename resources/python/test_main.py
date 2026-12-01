@@ -26,6 +26,44 @@ class LocalModelProtocolTests(unittest.TestCase):
             with self.assertRaises(main.ProtocolError):
                 main.resolve_local_path(str(missing))
 
+    def test_default_prompt_matches_the_official_model_example(self):
+        self.assertEqual(main.DEFAULT_PROMPT, "Multi page parsing.")
+
+    def test_ocr_action_uses_the_default_prompt_when_prompt_is_omitted(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            model_path = Path(temporary_directory) / "local-model"
+            model_path.mkdir()
+            image_path = Path(temporary_directory) / "local.png"
+            image_path.write_bytes(b"local-image")
+
+            fake_model = object()
+            fake_processor = object()
+            received_prompt = {}
+
+            def fake_load(path, lazy=False):
+                return fake_model, fake_processor
+
+            def fake_generate(model, processor, prompt, **kwargs):
+                received_prompt["prompt"] = prompt
+                return SimpleNamespace(text="detected text")
+
+            mlx_vlm = SimpleNamespace(__version__="test")
+            with patch.object(
+                main,
+                "get_mlx_vlm",
+                return_value=(mlx_vlm, fake_load, fake_generate),
+            ):
+                result = main.handle_request(
+                    {
+                        "action": "ocr",
+                        "model_path": str(model_path),
+                        "image": str(image_path),
+                    }
+                )
+
+            self.assertEqual(received_prompt["prompt"], main.DEFAULT_PROMPT)
+            self.assertEqual(result["text"], "detected text")
+
     def test_load_action_uses_the_resolved_local_directory(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             model_path = Path(temporary_directory) / "local-model"
