@@ -313,6 +313,9 @@ function App(): React.JSX.Element {
   const [ocrMeta, setOcrMeta] = useState('')
   const [copied, setCopied] = useState(false)
   const [savedNotice, setSavedNotice] = useState('')
+  const [appLogs, setAppLogs] = useState('')
+  const [appLogPath, setAppLogPath] = useState('')
+  const [logsWorking, setLogsWorking] = useState(false)
 
   useEffect(() => {
     let active = true
@@ -350,6 +353,20 @@ function App(): React.JSX.Element {
       .getPythonEntryStatus()
       .then((nextStatus) => {
         if (active) setEntryStatus(nextStatus as PythonEntryStatus)
+      })
+      .catch(() => undefined)
+
+    void window.api
+      .getAppLogs(200)
+      .then((logs) => {
+        if (active) setAppLogs(typeof logs === 'string' ? logs : '')
+      })
+      .catch(() => undefined)
+
+    void window.api
+      .getAppLogPath()
+      .then((path) => {
+        if (active) setAppLogPath(typeof path === 'string' ? path : '')
       })
       .catch(() => undefined)
 
@@ -620,6 +637,43 @@ function App(): React.JSX.Element {
       }
     } catch (error) {
       setOcrError(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  async function refreshLogs(): Promise<void> {
+    setLogsWorking(true)
+    try {
+      const [logs, path] = await Promise.all([
+        window.api.getAppLogs(300),
+        window.api.getAppLogPath()
+      ])
+      setAppLogs(typeof logs === 'string' ? logs : '')
+      setAppLogPath(typeof path === 'string' ? path : '')
+    } catch (error) {
+      setOcrError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setLogsWorking(false)
+    }
+  }
+
+  async function openLog(): Promise<void> {
+    try {
+      await window.api.openAppLog()
+      await refreshLogs()
+    } catch (error) {
+      setOcrError(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  async function clearLogs(): Promise<void> {
+    setLogsWorking(true)
+    try {
+      await window.api.clearAppLogs()
+      await refreshLogs()
+    } catch (error) {
+      setOcrError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setLogsWorking(false)
     }
   }
 
@@ -925,6 +979,40 @@ function App(): React.JSX.Element {
                   {runtimeNotice}
                 </p>
               )}
+              <div className="mt-3 border-t border-slate-100 pt-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-600">Application logs</span>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void refreshLogs()}
+                      disabled={logsWorking}
+                      className="rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-slate-100 disabled:opacity-50"
+                    >
+                      Refresh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void openLog()}
+                      disabled={!appLogPath}
+                      className="rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-slate-100 disabled:opacity-50"
+                    >
+                      Open
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void clearLogs()}
+                      disabled={logsWorking}
+                      className="rounded-lg px-2 py-1 text-[11px] font-medium text-red-500 hover:bg-red-50 disabled:opacity-50"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                <pre className="mt-2 max-h-36 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-slate-950 px-3 py-2 font-mono text-[10px] leading-4 text-slate-300">
+                  {appLogs || 'No log entries yet.'}
+                </pre>
+              </div>
             </div>
           </details>
         </aside>

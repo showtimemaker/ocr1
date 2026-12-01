@@ -32,6 +32,10 @@ const api = {
   selectInputFiles: () => ipcRenderer.invoke('dialog:select-input-files'),
   saveTextFile: (text: string, defaultName?: string) =>
     ipcRenderer.invoke('dialog:save-text', { text, defaultName }),
+  getAppLogs: (lineLimit?: number) => ipcRenderer.invoke('app:get-logs', lineLimit),
+  getAppLogPath: () => ipcRenderer.invoke('app:get-log-path'),
+  openAppLog: () => ipcRenderer.invoke('app:open-log'),
+  clearAppLogs: () => ipcRenderer.invoke('app:clear-logs'),
   startPythonEntry: (args: string[] = []) => ipcRenderer.invoke('python:start-entry', args),
   stopPythonEntry: () => ipcRenderer.invoke('python:stop-entry'),
   getPythonEntryStatus: () => ipcRenderer.invoke('python:get-entry-status'),

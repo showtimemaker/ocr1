@@ -26,19 +26,27 @@ import {
   removeModel,
   validateModelId
 } from './models'
+import { createAppLogger, type FileLogger } from './logger'
 
 let mainWindow: BrowserWindow | undefined
 let managedPythonProcess: ChildProcess | undefined
+let appLogger: FileLogger | undefined
 
 interface PendingPythonRequest {
   resolve: (value: unknown) => void
   reject: (reason: Error) => void
   timeout: NodeJS.Timeout
+  startedAt: number
+  action?: string
 }
 
 const pendingPythonRequests = new Map<string, PendingPythonRequest>()
 let pythonStdoutBuffer = ''
 let pythonRequestCounter = 0
+
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
 
 interface PythonEntryStatus {
   running: boolean
@@ -96,6 +104,10 @@ function getPythonEntryStatus(
 }
 
 function rejectPendingPythonRequests(message: string): void {
+  appLogger?.warn('python-request', 'Rejecting pending Python requests', {
+    pendingCount: pendingPythonRequests.size,
+    reason: message
+  })
   for (const [id, pending] of pendingPythonRequests) {
     clearTimeout(pending.timeout)
     pending.reject(new Error(message))
@@ -120,6 +132,9 @@ function handleManagedPythonStdout(chunk: Buffer): void {
       const payload = JSON.parse(line) as {
         id?: unknown
         event?: unknown
+        action?: unknown
+        ok?: unknown
+        error?: unknown
       }
       if (payload.id !== undefined && payload.id !== null) {
         const id = String(payload.id)
@@ -134,18 +149,35 @@ function handleManagedPythonStdout(chunk: Buffer): void {
             'ok' in payload &&
             (payload as { ok?: unknown }).ok === true
           ) {
+            appLogger?.info('python-request', 'Python request completed', {
+              id,
+              action: typeof payload.action === 'string' ? payload.action : pending.action,
+              elapsedMs: Date.now() - pending.startedAt
+            })
             pending.resolve(result)
           } else {
             const error =
               'error' in payload && typeof (payload as { error?: unknown }).error === 'string'
                 ? (payload as { error: string }).error
                 : 'The Python entry returned an error.'
+            appLogger?.error('python-request', 'Python request failed', {
+              id,
+              action: typeof payload.action === 'string' ? payload.action : pending.action,
+              elapsedMs: Date.now() - pending.startedAt,
+              error
+            })
             pending.reject(new Error(error))
           }
           continue
         }
       }
 
+      if (typeof payload.event === 'string') {
+        appLogger?.info('python-entry', 'Python entry event', {
+          event: payload.event,
+          eventLineBytes: Buffer.byteLength(line, 'utf8')
+        })
+      }
       mainWindow?.webContents.send('python:entry-output', {
         stream: 'stdout',
         text: `${line}\n`
@@ -176,25 +208,44 @@ async function invokeManagedPythonEntry(request: Record<string, unknown>): Promi
 
   const id = `ocr1-${Date.now()}-${++pythonRequestCounter}`
   const payload = { ...request, id }
+  const action = typeof request.action === 'string' ? request.action : undefined
+  appLogger?.info('python-request', 'Python request started', {
+    id,
+    action,
+    inputCount:
+      action === 'ocr' && Array.isArray(request.images) ? request.images.length : undefined
+  })
 
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
+      const pending = pendingPythonRequests.get(id)
       pendingPythonRequests.delete(id)
+      appLogger?.error('python-request', 'Python request timed out', {
+        id,
+        action,
+        elapsedMs: pending ? Date.now() - pending.startedAt : 30 * 60_000
+      })
       reject(new Error('The Python entry request timed out.'))
     }, 30 * 60_000)
-    pendingPythonRequests.set(id, { resolve, reject, timeout })
+    pendingPythonRequests.set(id, { resolve, reject, timeout, startedAt: Date.now(), action })
 
     try {
       childStdin.write(`${JSON.stringify(payload)}\n`, 'utf8')
     } catch (error) {
       clearTimeout(timeout)
       pendingPythonRequests.delete(id)
+      appLogger?.error('python-request', 'Could not write Python request', {
+        id,
+        action,
+        error
+      })
       reject(error instanceof Error ? error : new Error(String(error)))
     }
   })
 }
 
 async function ensureManagedPython(force = false): Promise<PythonEnvironmentEnsureResult> {
+  appLogger?.info('runtime', 'Python environment setup requested', { force })
   const result = await ensurePythonEnvironment(getManagedPythonRoot(), {
     force,
     onProgress: (progress) => {
@@ -202,6 +253,12 @@ async function ensureManagedPython(force = false): Promise<PythonEnvironmentEnsu
     }
   })
   mainWindow?.webContents.send('python:status', result)
+  appLogger?.info('runtime', 'Python environment setup completed', {
+    force,
+    ok: result.ok,
+    state: result.state,
+    repaired: result.repaired
+  })
 
   if (result.ok) {
     const pythonDirectory = getPythonResourcesDir()
@@ -217,12 +274,21 @@ async function ensureManagedPython(force = false): Promise<PythonEnvironmentEnsu
         }
       )
       mainWindow?.webContents.send('python:dependencies-status', dependencyStatus)
+      appLogger?.info('dependencies', 'Python dependencies ready', {
+        ok: dependencyStatus.ok,
+        state: dependencyStatus.state,
+        repaired: dependencyStatus.repaired
+      })
     } catch (error) {
       const status = await checkPythonDependencies(
         getManagedPythonRoot(),
         join(pythonDirectory, 'requirements.txt')
       )
       const message = error instanceof Error ? error.message : String(error)
+      appLogger?.error('dependencies', 'Python dependencies setup failed', {
+        error: message,
+        state: status.state
+      })
       mainWindow?.webContents.send('python:dependencies-status', {
         ...status,
         ok: false,
@@ -249,6 +315,11 @@ async function startManagedPythonEntry(args: string[] = []): Promise<PythonEntry
   const pythonDirectory = getPythonResourcesDir()
   const pythonStatus = await checkPythonEnvironment(getManagedPythonRoot())
   if (!pythonStatus.ok || !pythonStatus.executable) {
+    appLogger?.error(
+      'python-entry',
+      'Cannot start Python entry without a ready standalone environment',
+      pythonStatus
+    )
     throw new Error(pythonStatus.message ?? 'The standalone Python environment is not ready.')
   }
 
@@ -257,6 +328,11 @@ async function startManagedPythonEntry(args: string[] = []): Promise<PythonEntry
     join(pythonDirectory, 'requirements.txt')
   )
   if (!dependencyStatus.ok) {
+    appLogger?.error(
+      'python-entry',
+      'Cannot start Python entry with unavailable dependencies',
+      dependencyStatus
+    )
     throw new Error(dependencyStatus.message ?? 'Python dependencies are not ready.')
   }
 
@@ -273,17 +349,28 @@ async function startManagedPythonEntry(args: string[] = []): Promise<PythonEntry
   })
   managedPythonProcess = child
   pythonStdoutBuffer = ''
+  appLogger?.info('python-entry', 'Spawned Python entry process', {
+    pid: child.pid,
+    args,
+    cwd: pythonDirectory,
+    executable: pythonStatus.executable
+  })
 
   child.stdout?.on('data', (chunk: Buffer) => {
     handleManagedPythonStdout(chunk)
   })
   child.stderr?.on('data', (chunk: Buffer) => {
+    const text = chunk.toString()
+    appLogger?.warn('python-entry', 'Python stderr output', {
+      text: text.slice(0, 4000)
+    })
     mainWindow?.webContents.send('python:entry-output', {
       stream: 'stderr',
-      text: chunk.toString()
+      text
     })
   })
   child.on('error', (error) => {
+    appLogger?.error('python-entry', 'Python entry failed to start', error)
     rejectPendingPythonRequests(`Python entry failed: ${error.message}`)
     mainWindow?.webContents.send('python:entry-status', {
       running: false,
@@ -291,6 +378,10 @@ async function startManagedPythonEntry(args: string[] = []): Promise<PythonEntry
     })
   })
   child.on('exit', (exitCode, signal) => {
+    appLogger?.info('python-entry', 'Python entry exited', {
+      exitCode,
+      signal
+    })
     if (managedPythonProcess === child) {
       managedPythonProcess = undefined
     }
@@ -318,11 +409,16 @@ function stopManagedPythonEntry(): PythonEntryStatus {
   if (!managedPythonProcess) {
     const status = getPythonEntryStatus()
     mainWindow?.webContents.send('python:entry-status', status)
+    appLogger?.info('python-entry', 'Python entry stop requested while already stopped')
     return status
   }
+
   managedPythonProcess.kill('SIGTERM')
   const status = getPythonEntryStatus(managedPythonProcess)
   mainWindow?.webContents.send('python:entry-status', status)
+  appLogger?.info('python-entry', 'Python entry stop requested', {
+    pid: managedPythonProcess.pid
+  })
   return status
 }
 
@@ -365,6 +461,15 @@ function createWindow(): void {
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
 app.whenReady().then(() => {
+  appLogger = createAppLogger(app.getPath('logs'))
+  void appLogger.info('app', 'Application ready', {
+    version: app.getVersion(),
+    platform: process.platform,
+    arch: process.arch,
+    electron: process.versions.electron,
+    node: process.versions.node
+  })
+
   // Set app user model id for windows
   electronApp.setAppUserModelId('com.showtimemaker.ocr1')
 
@@ -377,6 +482,36 @@ app.whenReady().then(() => {
 
   // IPC test
   ipcMain.on('ping', () => console.log('pong'))
+
+  ipcMain.handle('app:get-logs', async (_, lineLimit: unknown) => {
+    if (!appLogger) {
+      return ''
+    }
+    const limit =
+      typeof lineLimit === 'number' && Number.isFinite(lineLimit)
+        ? Math.min(5000, Math.max(1, Math.floor(lineLimit)))
+        : 200
+    return appLogger.readRecent(limit)
+  })
+
+  ipcMain.handle('app:get-log-path', () => appLogger?.logPath ?? '')
+
+  ipcMain.handle('app:open-log', async () => {
+    if (!appLogger) {
+      throw new Error('The application logger is not initialized.')
+    }
+    await appLogger.info('app', 'Opened application log')
+    await shell.openPath(appLogger.logPath)
+  })
+
+  ipcMain.handle('app:clear-logs', async () => {
+    if (!appLogger) {
+      return { ok: false, logPath: '' }
+    }
+    await appLogger.clear()
+    appLogger.info('app', 'Application log cleared')
+    return { ok: true, logPath: appLogger.logPath }
+  })
 
   ipcMain.handle('dialog:select-input-files', async () => {
     if (!mainWindow) {
@@ -392,6 +527,20 @@ app.whenReady().then(() => {
           extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff', 'gif', 'pdf']
         }
       ]
+    })
+    appLogger?.info('dialog', 'Input file selection completed', {
+      canceled: result.canceled,
+      fileCount: result.canceled ? 0 : result.filePaths.length,
+      fileTypes: result.canceled
+        ? []
+        : Array.from(
+            new Set(
+              result.filePaths.map((filePath) => {
+                const dot = filePath.lastIndexOf('.')
+                return dot >= 0 ? filePath.slice(dot + 1).toLowerCase() : 'unknown'
+              })
+            )
+          )
     })
     return {
       canceled: result.canceled,
@@ -428,6 +577,10 @@ app.whenReady().then(() => {
       return { canceled: true }
     }
     await writeFile(result.filePath, payload.text, 'utf8')
+    appLogger?.info('export', 'OCR text saved', {
+      filePath: result.filePath,
+      bytes: Buffer.byteLength(payload.text, 'utf8')
+    })
     return { canceled: false, filePath: result.filePath }
   })
 
@@ -464,7 +617,10 @@ app.whenReady().then(() => {
     if (!Array.isArray(args) || args.some((arg) => typeof arg !== 'string')) {
       throw new Error('Python entry arguments must be an array of strings.')
     }
-    return startManagedPythonEntry(args)
+    appLogger?.info('python-entry', 'Starting Python entry', { args })
+    const status = await startManagedPythonEntry(args)
+    appLogger?.info('python-entry', 'Python entry start result', status)
+    return status
   })
   ipcMain.handle('python:stop-entry', () => stopManagedPythonEntry())
   ipcMain.handle('python:get-entry-status', () => getPythonEntryStatus())
@@ -556,7 +712,42 @@ app.whenReady().then(() => {
     if (typeof payload.temperature === 'number') {
       invokePayload.temperature = payload.temperature
     }
-    return invokeManagedPythonEntry(invokePayload)
+    const startedAt = Date.now()
+    appLogger?.info('ocr', 'OCR request accepted', {
+      modelPath,
+      inputCount: imagePaths.length,
+      inputTypes: Array.from(
+        new Set(
+          imagePaths.map((filePath) => {
+            const dot = filePath.lastIndexOf('.')
+            return dot >= 0 ? filePath.slice(dot + 1).toLowerCase() : 'unknown'
+          })
+        )
+      ),
+      maxTokens:
+        typeof invokePayload.max_tokens === 'number' ? invokePayload.max_tokens : undefined,
+      temperature:
+        typeof invokePayload.temperature === 'number' ? invokePayload.temperature : undefined
+    })
+    return invokeManagedPythonEntry(invokePayload).then(
+      (response) => {
+        appLogger?.info('ocr', 'OCR request completed', {
+          modelPath,
+          inputCount: imagePaths.length,
+          elapsedMs: Date.now() - startedAt
+        })
+        return response
+      },
+      (error: unknown) => {
+        appLogger?.error('ocr', 'OCR request failed', {
+          modelPath,
+          inputCount: imagePaths.length,
+          elapsedMs: Date.now() - startedAt,
+          error: getErrorMessage(error)
+        })
+        throw error
+      }
+    )
   })
 
   ipcMain.handle('model:list', () => getSupportedModels())
@@ -565,11 +756,37 @@ app.whenReady().then(() => {
   )
   ipcMain.handle('model:ensure', (_, modelId: unknown) => {
     const id = validateModelId(modelId)
+    appLogger?.info('model', 'Model ensure requested', { modelId: id })
     return ensureModel(getModelsRoot(), id, {
       onProgress: (progress) => {
+        appLogger?.info('model', 'Model download progress', {
+          modelId: id,
+          phase: progress.phase,
+          message: progress.message,
+          percent: progress.percent
+        })
         mainWindow?.webContents.send('model:progress', { modelId: id, ...progress })
       }
-    })
+    }).then(
+      (status) => {
+        appLogger?.info('model', 'Model ensure completed', {
+          modelId: id,
+          state: status.state,
+          ok: status.ok,
+          repaired: status.repaired,
+          files: status.files,
+          totalBytes: status.totalBytes
+        })
+        return status
+      },
+      (error: unknown) => {
+        appLogger?.error('model', 'Model ensure failed', {
+          modelId: id,
+          error: getErrorMessage(error)
+        })
+        throw error
+      }
+    )
   })
   ipcMain.handle('model:remove', (_, modelId: unknown) =>
     removeModel(getModelsRoot(), validateModelId(modelId))
@@ -615,6 +832,7 @@ app.whenReady().then(() => {
 // for applications and their menu bar to stay active until the user quits
 // explicitly with Cmd + Q.
 app.on('window-all-closed', () => {
+  appLogger?.info('app', 'All application windows closed')
   if (process.platform !== 'darwin') {
     app.quit()
   }

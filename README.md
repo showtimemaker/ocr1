@@ -16,6 +16,12 @@ An **offline OCR** desktop application powered by **open-source models** — doc
 3. Adjust the prompt or output limit if needed.
 4. Run OCR, then copy or save the recognized text.
 
+## Logs
+
+- Application logs are stored in the system application logs directory as `ocr1.log`.
+- Open **Runtime setup → Application logs** in the app to refresh, open, or clear logs.
+- Logs include runtime, model, OCR, export, and error status information without OCR result text.
+
 
 ## License
 
