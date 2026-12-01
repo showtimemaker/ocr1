@@ -54,6 +54,23 @@ function isAllowedPreviewImageExtension(filePath: string): boolean {
   )
 }
 
+function isAllowedSourcePreviewExtension(filePath: string): boolean {
+  return new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff', '.gif', '.pdf']).has(
+    extname(filePath).toLowerCase()
+  )
+}
+
+function getSourcePreviewMimeType(filePath: string): string {
+  const extension = extname(filePath).toLowerCase()
+  if (extension === '.jpg' || extension === '.jpeg') return 'image/jpeg'
+  if (extension === '.png') return 'image/png'
+  if (extension === '.webp') return 'image/webp'
+  if (extension === '.gif') return 'image/gif'
+  if (extension === '.bmp') return 'image/bmp'
+  if (extension === '.pdf') return 'application/pdf'
+  return 'image/tiff'
+}
+
 async function registerPreviewCache(
   previewPaths: unknown[]
 ): Promise<{ previewPath: string; previewUrl: string }[]> {
@@ -598,6 +615,29 @@ app.whenReady().then(() => {
     return {
       canceled: result.canceled,
       paths: result.canceled ? [] : result.filePaths
+    }
+  })
+
+  ipcMain.handle('file:read-preview', async (_, filePath: unknown) => {
+    if (typeof filePath !== 'string' || !filePath.trim()) {
+      throw new Error('A source file path is required.')
+    }
+    const resolvedSource = resolve(filePath)
+    if (!existsSync(resolvedSource) || !isAllowedSourcePreviewExtension(resolvedSource)) {
+      throw new Error('The source file type is not supported for preview.')
+    }
+    const sourceStat = await stat(resolvedSource)
+    if (!sourceStat.isFile()) {
+      throw new Error('The source path is not a file.')
+    }
+
+    const mimeType = getSourcePreviewMimeType(resolvedSource)
+    const bytes = await readFile(resolvedSource)
+    return {
+      ok: true,
+      filePath: resolvedSource,
+      mimeType,
+      previewUrl: `data:${mimeType};base64,${bytes.toString('base64')}`
     }
   })
 

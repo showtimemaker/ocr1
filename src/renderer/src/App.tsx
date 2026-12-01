@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 type PythonStatus = {
   ok: boolean
@@ -135,6 +135,21 @@ type OCRPreview = {
   previewPath?: string
   previewUrl?: string
   source_page: number
+}
+
+type SourcePreview = {
+  filePath: string
+  mimeType: string
+  previewUrl?: string
+  error?: string
+}
+
+type SourcePreviewResponse = {
+  ok: boolean
+  filePath?: string
+  mimeType?: string
+  previewUrl?: string
+  error?: string
 }
 
 function formatBytes(bytes?: number): string {
@@ -349,7 +364,10 @@ function App(): React.JSX.Element {
   const [ocrPreviews, setOcrPreviews] = useState<OCRPreview[]>([])
   const [selectedPreviewPage, setSelectedPreviewPage] = useState(1)
   const [selectedBlockId, setSelectedBlockId] = useState('')
-  const [resultView, setResultView] = useState<'text' | 'preview'>('text')
+  const [sourcePreviews, setSourcePreviews] = useState<SourcePreview[]>([])
+  const [selectedSourceIndex, setSelectedSourceIndex] = useState(0)
+  const sourcePreviewRequestRef = useRef(0)
+  const [resultView, setResultView] = useState<'text' | 'preview'>('preview')
 
   useEffect(() => {
     let active = true
@@ -571,10 +589,53 @@ function App(): React.JSX.Element {
     try {
       const response = (await window.api.selectInputFiles()) as SelectFilesResponse
       if (!response.canceled) {
-        setSelectedFiles((previous) =>
-          Array.from(new Set([...previous, ...(response.paths ?? [])]))
-        )
+        const nextFiles = Array.from(new Set([...selectedFiles, ...(response.paths ?? [])]))
+        const previewRequestId = ++sourcePreviewRequestRef.current
+        setSelectedFiles(nextFiles)
         setOcrError('')
+        setOcrText('')
+        setOcrBlocks([])
+        setOcrPreviews([])
+        setOcrMeta('')
+        setSavedNotice('')
+        setSelectedPreviewPage(1)
+        setSelectedBlockId('')
+        setSelectedSourceIndex(0)
+        setSourcePreviews([])
+        setResultView('preview')
+
+        void Promise.all(
+          nextFiles.map(async (filePath): Promise<SourcePreview> => {
+            try {
+              const preview = (await window.api.readInputFilePreview(
+                filePath
+              )) as SourcePreviewResponse
+              if (!preview.ok) {
+                return {
+                  filePath,
+                  mimeType: '',
+                  error: preview.error || 'Preview unavailable.'
+                }
+              }
+              return {
+                filePath: preview.filePath || filePath,
+                mimeType: preview.mimeType || '',
+                previewUrl: preview.previewUrl
+              }
+            } catch (error) {
+              return {
+                filePath,
+                mimeType: '',
+                error: error instanceof Error ? error.message : String(error)
+              }
+            }
+          })
+        ).then((previews) => {
+          if (previewRequestId !== sourcePreviewRequestRef.current) return
+          setSourcePreviews(previews)
+          const previewError = previews.find((preview) => preview.error)?.error
+          if (previewError) setOcrError(previewError)
+        })
       }
     } catch (error) {
       setOcrError(error instanceof Error ? error.message : String(error))
@@ -584,7 +645,32 @@ function App(): React.JSX.Element {
   }
 
   function removeFile(filePath: string): void {
+    sourcePreviewRequestRef.current += 1
     setSelectedFiles((previous) => previous.filter((item) => item !== filePath))
+    setSourcePreviews((previous) => previous.filter((item) => item.filePath !== filePath))
+    setSelectedSourceIndex(0)
+    setOcrText('')
+    setOcrBlocks([])
+    setOcrPreviews([])
+    setOcrMeta('')
+    setSavedNotice('')
+    setSelectedBlockId('')
+    setResultView('preview')
+  }
+
+  function clearFiles(): void {
+    sourcePreviewRequestRef.current += 1
+    setSelectedFiles([])
+    setSourcePreviews([])
+    setSelectedSourceIndex(0)
+    setOcrText('')
+    setOcrBlocks([])
+    setOcrPreviews([])
+    setOcrMeta('')
+    setSavedNotice('')
+    setOcrError('')
+    setSelectedBlockId('')
+    setResultView('preview')
   }
 
   async function runOCR(): Promise<void> {
@@ -605,6 +691,12 @@ function App(): React.JSX.Element {
     setOcrError('')
     setOcrMeta('')
     setSavedNotice('')
+    setOcrText('')
+    setOcrBlocks([])
+    setOcrPreviews([])
+    setSelectedPreviewPage(1)
+    setSelectedBlockId('')
+    setResultView('preview')
     const startedAt = Date.now()
 
     try {
@@ -641,7 +733,7 @@ function App(): React.JSX.Element {
       setOcrPreviews(response.result?.result?.previews ?? [])
       setSelectedPreviewPage(1)
       setSelectedBlockId('')
-      setResultView('text')
+      setResultView('preview')
       const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1)
       setOcrMeta(
         `${selectedFiles.length} ${selectedFiles.length === 1 ? 'file' : 'files'} · ${elapsed}s`
@@ -759,7 +851,7 @@ function App(): React.JSX.Element {
               {selectedFiles.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => setSelectedFiles([])}
+                  onClick={clearFiles}
                   className="text-xs font-medium text-slate-500 hover:text-slate-800"
                 >
                   Clear
@@ -1089,23 +1181,24 @@ function App(): React.JSX.Element {
             </div>
             <div className="flex items-center gap-2">
               {savedNotice && <span className="mr-1 text-xs text-emerald-600">{savedNotice}</span>}
-              {ocrText && (
+              {(ocrText || selectedFiles.length > 0) && (
                 <div className="flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5">
                   <button
                     type="button"
                     onClick={() => setResultView('text')}
+                    disabled={!ocrText}
                     className={`h-8 rounded-md px-3 text-xs font-medium transition ${
                       resultView === 'text'
                         ? 'bg-white text-slate-900 shadow-sm'
                         : 'text-slate-500 hover:text-slate-800'
-                    }`}
+                    } disabled:cursor-not-allowed disabled:opacity-40`}
                   >
                     Text
                   </button>
                   <button
                     type="button"
                     onClick={() => setResultView('preview')}
-                    disabled={ocrPreviews.length === 0}
+                    disabled={ocrPreviews.length === 0 && sourcePreviews.length === 0}
                     className={`h-8 rounded-md px-3 text-xs font-medium transition ${
                       resultView === 'preview'
                         ? 'bg-white text-slate-900 shadow-sm'
@@ -1138,19 +1231,7 @@ function App(): React.JSX.Element {
           </div>
 
           <div className="relative mt-4 flex-1 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-            {ocrRunning ? (
-              <div className="flex h-full items-center justify-center">
-                <div className="text-center">
-                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-slate-700">
-                    <Spinner className="h-6 w-6" />
-                  </div>
-                  <p className="mt-3 text-sm font-medium text-slate-700">Recognizing text...</p>
-                  <p className="mt-1 text-xs text-slate-400">
-                    PDF pages are rendered locally before OCR
-                  </p>
-                </div>
-              </div>
-            ) : ocrText ? (
+            {ocrText || ocrPreviews.length > 0 ? (
               resultView === 'text' ? (
                 <textarea
                   readOnly
@@ -1225,6 +1306,86 @@ function App(): React.JSX.Element {
                   </div>
                 </div>
               )
+            ) : sourcePreviews.length > 0 || selectedFiles.length > 0 ? (
+              <div className="flex min-h-0 h-full flex-col bg-slate-50">
+                {sourcePreviews.length > 1 && (
+                  <div className="flex h-11 shrink-0 items-center gap-2 border-b border-slate-200 px-3">
+                    <span className="text-xs font-medium text-slate-500">File</span>
+                    <select
+                      value={Math.min(selectedSourceIndex, sourcePreviews.length - 1)}
+                      onChange={(event) => setSelectedSourceIndex(Number(event.target.value))}
+                      className="h-8 min-w-0 max-w-[280px] rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 outline-none"
+                    >
+                      {sourcePreviews.map((preview, index) => (
+                        <option key={preview.filePath} value={index}>
+                          {fileName(preview.filePath)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-4">
+                  {sourcePreviews[Math.min(selectedSourceIndex, sourcePreviews.length - 1)]
+                    ?.previewUrl ? (
+                    sourcePreviews[Math.min(selectedSourceIndex, sourcePreviews.length - 1)]
+                      ?.mimeType === 'application/pdf' ? (
+                      <iframe
+                        src={
+                          sourcePreviews[Math.min(selectedSourceIndex, sourcePreviews.length - 1)]
+                            ?.previewUrl
+                        }
+                        title="Original PDF"
+                        className="h-full w-full rounded-lg border border-slate-200 bg-white"
+                      />
+                    ) : (
+                      <img
+                        src={
+                          sourcePreviews[Math.min(selectedSourceIndex, sourcePreviews.length - 1)]
+                            ?.previewUrl
+                        }
+                        alt={fileName(
+                          sourcePreviews[Math.min(selectedSourceIndex, sourcePreviews.length - 1)]
+                            ?.filePath ?? ''
+                        )}
+                        className="block max-h-full max-w-full object-contain rounded-lg border border-slate-200 bg-white shadow-sm"
+                      />
+                    )
+                  ) : (
+                    <div className="text-center">
+                      {ocrRunning ? (
+                        <Spinner className="mx-auto h-6 w-6" />
+                      ) : (
+                        <ImageIcon className="mx-auto h-8 w-8 text-slate-300" />
+                      )}
+                      <p className="mt-2 text-xs text-slate-400">
+                        {ocrRunning ? 'Recognizing text...' : 'Loading original file preview...'}
+                      </p>
+                    </div>
+                  )}
+                  {ocrRunning &&
+                    sourcePreviews[Math.min(selectedSourceIndex, sourcePreviews.length - 1)]
+                      ?.previewUrl && (
+                      <div className="absolute bottom-6 left-1/2 -translate-x-1/2 rounded-full border border-slate-200 bg-white/95 px-3 py-1.5 shadow-sm">
+                        <div className="flex items-center gap-2 text-xs font-medium text-slate-600">
+                          <Spinner className="h-3.5 w-3.5" />
+                          Recognizing text...
+                        </div>
+                      </div>
+                    )}
+                </div>
+              </div>
+            ) : ocrRunning ? (
+              <div className="flex h-full items-center justify-center">
+                <div className="text-center">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-slate-700">
+                    <Spinner className="h-6 w-6" />
+                  </div>
+                  <p className="mt-3 text-sm font-medium text-slate-700">Recognizing text...</p>
+                  <p className="mt-1 text-xs text-slate-400">
+                    PDF pages are rendered locally before OCR
+                  </p>
+                </div>
+              </div>
             ) : (
               <div className="flex h-full items-center justify-center px-8 text-center">
                 <div>

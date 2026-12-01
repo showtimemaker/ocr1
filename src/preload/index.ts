@@ -29,6 +29,7 @@ const api = {
       maxTokens,
       temperature
     }),
+  readInputFilePreview: (filePath: string) => ipcRenderer.invoke('file:read-preview', filePath),
   selectInputFiles: () => ipcRenderer.invoke('dialog:select-input-files'),
   saveTextFile: (text: string, defaultName?: string) =>
     ipcRenderer.invoke('dialog:save-text', { text, defaultName }),
