@@ -1,7 +1,7 @@
 import { app, shell, BrowserWindow, ipcMain, dialog } from 'electron'
-import { join } from 'node:path'
+import { extname, join, resolve } from 'node:path'
 import { existsSync } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
+import { readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
@@ -46,6 +46,59 @@ let pythonRequestCounter = 0
 
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function isAllowedPreviewImageExtension(filePath: string): boolean {
+  return new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff', '.gif']).has(
+    extname(filePath).toLowerCase()
+  )
+}
+
+async function registerPreviewCache(
+  previewPaths: unknown[]
+): Promise<{ previewPath: string; previewUrl: string }[]> {
+  const copied: { previewPath: string; previewUrl: string }[] = []
+  for (const preview of previewPaths) {
+    if (typeof preview !== 'object' || preview === null) {
+      continue
+    }
+    const sourcePath =
+      typeof (preview as { preview_path?: unknown }).preview_path === 'string'
+        ? (preview as { preview_path: string }).preview_path
+        : undefined
+    if (!sourcePath) {
+      continue
+    }
+
+    const resolvedSource = resolve(sourcePath)
+    if (!existsSync(resolvedSource) || !isAllowedPreviewImageExtension(resolvedSource)) {
+      continue
+    }
+    const sourceStat = await stat(resolvedSource)
+    if (!sourceStat.isFile()) {
+      continue
+    }
+
+    const extension = extname(resolvedSource).toLowerCase() || '.png'
+    const bytes = await readFile(resolvedSource)
+    const mimeType =
+      extension === '.jpg' || extension === '.jpeg'
+        ? 'image/jpeg'
+        : extension === '.png'
+          ? 'image/png'
+          : extension === '.webp'
+            ? 'image/webp'
+            : extension === '.gif'
+              ? 'image/gif'
+              : extension === '.bmp'
+                ? 'image/bmp'
+                : 'image/tiff'
+    copied.push({
+      previewPath: resolvedSource,
+      previewUrl: `data:${mimeType};base64,${bytes.toString('base64')}`
+    })
+  }
+  return copied
 }
 
 interface PythonEntryStatus {
@@ -730,7 +783,57 @@ app.whenReady().then(() => {
         typeof invokePayload.temperature === 'number' ? invokePayload.temperature : undefined
     })
     return invokeManagedPythonEntry(invokePayload).then(
-      (response) => {
+      async (response) => {
+        if (
+          typeof response === 'object' &&
+          response !== null &&
+          typeof (response as { result?: unknown }).result === 'object'
+        ) {
+          const resultPayload = (response as { result: { result?: unknown } }).result
+          if (
+            typeof resultPayload.result === 'object' &&
+            resultPayload.result !== null &&
+            Array.isArray((resultPayload.result as { previews?: unknown }).previews)
+          ) {
+            const previewData = (
+              resultPayload.result as {
+                previews: unknown[]
+              }
+            ).previews
+            const cachedPreviews = await registerPreviewCache(previewData)
+            const withPreviewUrls = previewData.map((preview, index) => {
+              if (typeof preview !== 'object' || preview === null) {
+                return preview
+              }
+              const page =
+                typeof (preview as { page?: unknown }).page === 'number'
+                  ? (preview as { page: number }).page
+                  : index + 1
+              const sourcePath =
+                typeof (preview as { preview_path?: unknown }).preview_path === 'string'
+                  ? (preview as { preview_path: string }).preview_path
+                  : undefined
+              const cachedPreview =
+                cachedPreviews.find((item) => item.previewPath === sourcePath) ??
+                cachedPreviews[index]
+              return {
+                ...(preview as Record<string, unknown>),
+                page,
+                previewUrl: cachedPreview?.previewUrl,
+                previewPath: sourcePath
+              }
+            })
+            ;(resultPayload.result as { previews: unknown[] }).previews = withPreviewUrls
+            const previewCacheDir =
+              typeof (resultPayload.result as { preview_cache_dir?: unknown }).preview_cache_dir ===
+              'string'
+                ? (resultPayload.result as { preview_cache_dir: string }).preview_cache_dir
+                : undefined
+            if (previewCacheDir) {
+              await rm(previewCacheDir, { recursive: true, force: true })
+            }
+          }
+        }
         appLogger?.info('ocr', 'OCR request completed', {
           modelPath,
           inputCount: imagePaths.length,

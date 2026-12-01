@@ -29,6 +29,45 @@ class LocalModelProtocolTests(unittest.TestCase):
     def test_default_prompt_matches_the_official_model_example(self):
         self.assertEqual(main.DEFAULT_PROMPT, "Multi page parsing.")
 
+    def test_parse_ocr_structure_extracts_modern_blocks_and_normalizes_coordinates(self):
+        raw_text = (
+            "<PAGE><BLOCK>title[0, 0, 499.5, 100]<FORK>Quarterly Report"
+            "<BLOCK>text[100, 200, 900, 300]<FORK>Revenue increased."
+        )
+
+        structure = main.parse_ocr_structure(raw_text)
+
+        self.assertEqual(len(structure["blocks"]), 2)
+        self.assertEqual(structure["blocks"][0]["label"], "title")
+        self.assertEqual(structure["blocks"][0]["text"], "Quarterly Report")
+        self.assertAlmostEqual(structure["blocks"][0]["x"], 0.0)
+        self.assertAlmostEqual(structure["blocks"][0]["width"], 499.5 / 999.0 * 100.0)
+        self.assertEqual(structure["blocks"][1]["page"], 1)
+
+    def test_parse_ocr_structure_supports_legacy_reference_markers(self):
+        raw_text = (
+            "<|ref|>table<|/ref|><|det|>[[10, 20, 300, 400]]<|/det|>"
+            "Product | Amount"
+        )
+
+        structure = main.parse_ocr_structure(raw_text)
+
+        self.assertEqual(len(structure["blocks"]), 1)
+        self.assertEqual(structure["blocks"][0]["label"], "table")
+        self.assertEqual(structure["blocks"][0]["text"], "Product | Amount")
+        self.assertGreater(structure["blocks"][0]["width"], 0)
+        self.assertGreater(structure["blocks"][0]["height"], 0)
+
+    def test_parse_ocr_structure_splits_pages(self):
+        raw_text = "<PAGE>First page<BLOCK>text[10, 20, 30, 40]<FORK>Hello<PAGE>Second page"
+
+        structure = main.parse_ocr_structure(raw_text)
+
+        self.assertEqual(len(structure["pages"]), 2)
+        self.assertEqual(structure["pages"][0]["page"], 1)
+        self.assertEqual(structure["pages"][1]["page"], 2)
+        self.assertEqual(structure["blocks"][0]["page"], 1)
+
     def test_ocr_action_uses_the_default_prompt_when_prompt_is_omitted(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             model_path = Path(temporary_directory) / "local-model"

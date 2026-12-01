@@ -4,6 +4,8 @@ import argparse
 import gc
 import json
 import os
+import ast
+import re
 import sys
 import tempfile
 from contextlib import redirect_stdout
@@ -124,6 +126,206 @@ def expand_document_inputs(paths: list[str], output_dir: str) -> list[str]:
         else:
             expanded.append(resolve_image_path(str(path)))
     return expanded
+
+
+def build_preview_pages(paths: list[str], output_dir: str) -> tuple[list[str], list[dict[str, Any]]]:
+    expanded: list[str] = []
+    previews: list[dict[str, Any]] = []
+
+    for input_index, value in enumerate(paths):
+        if not isinstance(value, str) or not value.strip():
+            raise ProtocolError("Each document path must be a non-empty string.")
+
+        path = resolve_local_path(value, must_exist=False)
+        if not path.is_file():
+            raise ProtocolError(f"Document path is not a file: {path}")
+
+        if path.suffix.lower() == ".pdf":
+            pdf_output_dir = str(Path(output_dir) / f"input-{input_index + 1}")
+            page_paths = render_pdf_pages(str(path), pdf_output_dir)
+            expanded.extend(page_paths)
+            for page_index, page_path in enumerate(page_paths, start=1):
+                previews.append(
+                    {
+                        "page": len(previews) + 1,
+                        "source_path": str(path),
+                        "preview_path": page_path,
+                        "source_page": page_index,
+                    }
+                )
+        else:
+            page_path = resolve_image_path(str(path))
+            expanded.append(page_path)
+            previews.append(
+                {
+                    "page": len(previews) + 1,
+                    "source_path": page_path,
+                    "preview_path": page_path,
+                    "source_page": 1,
+                }
+            )
+
+    return expanded, previews
+
+
+def parse_coordinate_values(value: str) -> list[list[float]]:
+    try:
+        parsed = ast.literal_eval(value.strip())
+    except (SyntaxError, ValueError):
+        return []
+
+    if not isinstance(parsed, (list, tuple)):
+        return []
+    if len(parsed) == 4 and all(isinstance(item, (int, float)) for item in parsed):
+        parsed = [parsed]
+
+    boxes: list[list[float]] = []
+    for box in parsed:
+        if (
+            isinstance(box, (list, tuple))
+            and len(box) == 4
+            and all(isinstance(item, (int, float)) for item in box)
+        ):
+            boxes.append([float(item) for item in box])
+    return boxes
+
+
+def normalize_coordinate_box(box: list[float]) -> dict[str, float]:
+    x1, y1, x2, y2 = box
+    left = max(0.0, min(999.0, min(x1, x2)))
+    top = max(0.0, min(999.0, min(y1, y2)))
+    right = max(0.0, min(999.0, max(x1, x2)))
+    bottom = max(0.0, min(999.0, max(y1, y2)))
+    return {
+        "x": left / 999.0 * 100.0,
+        "y": top / 999.0 * 100.0,
+        "width": max(0.0, (right - left) / 999.0 * 100.0),
+        "height": max(0.0, (bottom - top) / 999.0 * 100.0),
+    }
+
+
+def parse_ocr_structure(raw_text: str) -> dict[str, Any]:
+    if not isinstance(raw_text, str):
+        return {"text": "", "blocks": [], "pages": []}
+
+    raw_pages = re.split(r"<PAGE>", raw_text)
+    if raw_text.startswith("<PAGE>"):
+        raw_pages = raw_pages[1:]
+    if not raw_pages:
+        raw_pages = [raw_text]
+
+    blocks: list[dict[str, Any]] = []
+    clean_pages: list[str] = []
+
+    modern_pattern = re.compile(
+        r"<BLOCK>\s*([A-Za-z_][\w-]*)\s*\[([^\]]+)\]<FORK>",
+        re.DOTALL,
+    )
+    legacy_marker_pattern = re.compile(
+        r"<\|ref\|>(.*?)<\|/ref\|><\|det\|>\s*(.*?)\s*<\|/det\|>",
+        re.DOTALL,
+    )
+    legacy_det_pattern = re.compile(
+        r"<\|det\|>\s*([A-Za-z_][\w-]*)\s*(\[[^\]]+\])\s*<\|/det\|>",
+        re.DOTALL,
+    )
+
+    for page_index, page_text in enumerate(raw_pages, start=1):
+        page_text = page_text.strip()
+        if not page_text:
+            clean_pages.append("")
+            continue
+
+        page_clean = page_text
+        page_blocks: list[dict[str, Any]] = []
+
+        modern_matches = list(modern_pattern.finditer(page_text))
+        for match_index, match in enumerate(modern_matches):
+            text_start = match.end()
+            text_end = (
+                modern_matches[match_index + 1].start()
+                if match_index + 1 < len(modern_matches)
+                else len(page_text)
+            )
+            block_text = page_text[text_start:text_end].strip()
+            block_text = re.sub(r"<BLOCK>|<PAGE>|<FORK>", "", block_text).strip()
+            boxes = parse_coordinate_values(match.group(2))
+            for box_index, box in enumerate(boxes):
+                page_blocks.append(
+                    {
+                        "id": f"{page_index}-{len(blocks) + 1}-{box_index}",
+                        "page": page_index,
+                        "label": match.group(1).strip(),
+                        "text": block_text,
+                        **normalize_coordinate_box(box),
+                    }
+                )
+
+        legacy_matches = list(legacy_marker_pattern.finditer(page_text))
+        for match_index, match in enumerate(legacy_matches):
+            text_start = match.end()
+            text_end = (
+                legacy_matches[match_index + 1].start()
+                if match_index + 1 < len(legacy_matches)
+                else len(page_text)
+            )
+            block_text = page_text[text_start:text_end].strip()
+            boxes = parse_coordinate_values(match.group(2))
+            for box_index, box in enumerate(boxes):
+                page_blocks.append(
+                    {
+                        "id": f"{page_index}-{len(blocks) + 1}-{box_index}",
+                        "page": page_index,
+                        "label": match.group(1).strip(),
+                        "text": block_text,
+                        **normalize_coordinate_box(box),
+                    }
+                )
+
+        legacy_det_matches = list(legacy_det_pattern.finditer(page_text))
+        for match_index, match in enumerate(legacy_det_matches):
+            text_start = match.end()
+            text_end = (
+                legacy_det_matches[match_index + 1].start()
+                if match_index + 1 < len(legacy_det_matches)
+                else len(page_text)
+            )
+            block_text = page_text[text_start:text_end].strip()
+            boxes = parse_coordinate_values(match.group(2))
+            for box_index, box in enumerate(boxes):
+                page_blocks.append(
+                    {
+                        "id": f"{page_index}-{len(blocks) + 1}-{box_index}",
+                        "page": page_index,
+                        "label": match.group(1).strip(),
+                        "text": block_text,
+                        **normalize_coordinate_box(box),
+                    }
+                )
+
+        page_clean = modern_pattern.sub("", page_clean)
+        page_clean = re.sub(r"<FORK>", "", page_clean)
+        page_clean = legacy_marker_pattern.sub("", page_clean)
+        page_clean = legacy_det_pattern.sub("", page_clean)
+        page_clean = re.sub(r"<PAGE>|<BLOCK>", "", page_clean)
+        page_clean = re.sub(r"\n{3,}", "\n\n", page_clean).strip()
+        clean_pages.append(page_clean)
+        blocks.extend(page_blocks)
+
+    clean_text = "\n\n".join(
+        page_text for page_text in clean_pages if page_text
+    )
+    if not clean_text:
+        clean_text = raw_text.strip()
+
+    return {
+        "text": clean_text,
+        "blocks": blocks,
+        "pages": [
+            {"page": page_index, "text": page_text}
+            for page_index, page_text in enumerate(clean_pages, start=1)
+        ],
+    }
 
 
 def get_mlx_vlm():
@@ -270,8 +472,9 @@ def run_local_ocr(payload: dict[str, Any]) -> dict[str, Any]:
     if not all(isinstance(image, str) for image in images):
         raise ProtocolError("Each document path must be a string.")
 
-    with tempfile.TemporaryDirectory(prefix="ocr1-pdf-") as temporary_directory:
-        document_paths = expand_document_inputs(images, temporary_directory)
+    preview_cache_dir = tempfile.mkdtemp(prefix="ocr1-previews-")
+    with tempfile.TemporaryDirectory(prefix="ocr1-ocr-") as temporary_directory:
+        document_paths, preview_pages = build_preview_pages(images, preview_cache_dir)
         image_argument: str | list[str] = (
             document_paths[0] if len(document_paths) == 1 else document_paths
         )
@@ -298,10 +501,19 @@ def run_local_ocr(payload: dict[str, Any]) -> dict[str, Any]:
             ) from error
 
     serialized = serialize_result(result)
+    structure = parse_ocr_structure(serialized["text"])
     return {
         "model_path": model_info["model_path"],
-        "text": serialized["text"],
-        "result": serialized,
+        "text": structure["text"],
+        "result": {
+            **serialized,
+            "text": structure["text"],
+            "raw_text": serialized["text"],
+            "blocks": structure["blocks"],
+            "pages": structure["pages"],
+            "previews": preview_pages,
+            "preview_cache_dir": preview_cache_dir,
+        },
     }
 
 

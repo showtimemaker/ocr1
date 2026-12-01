@@ -92,6 +92,10 @@ type OCRResponse = {
     text?: string
     result?: {
       text?: string
+      raw_text?: string
+      blocks?: OCRBlock[]
+      pages?: OCRPage[]
+      previews?: OCRPreview[]
     }
   }
   error?: string
@@ -106,6 +110,31 @@ type SaveTextResponse = {
   canceled: boolean
   filePath?: string
   message?: string
+}
+
+type OCRBlock = {
+  id: string
+  page: number
+  label: string
+  text: string
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+type OCRPage = {
+  page: number
+  text: string
+}
+
+type OCRPreview = {
+  page: number
+  source_path: string
+  preview_path: string
+  previewPath?: string
+  previewUrl?: string
+  source_page: number
 }
 
 function formatBytes(bytes?: number): string {
@@ -316,6 +345,11 @@ function App(): React.JSX.Element {
   const [appLogs, setAppLogs] = useState('')
   const [appLogPath, setAppLogPath] = useState('')
   const [logsWorking, setLogsWorking] = useState(false)
+  const [ocrBlocks, setOcrBlocks] = useState<OCRBlock[]>([])
+  const [ocrPreviews, setOcrPreviews] = useState<OCRPreview[]>([])
+  const [selectedPreviewPage, setSelectedPreviewPage] = useState(1)
+  const [selectedBlockId, setSelectedBlockId] = useState('')
+  const [resultView, setResultView] = useState<'text' | 'preview'>('text')
 
   useEffect(() => {
     let active = true
@@ -603,6 +637,11 @@ function App(): React.JSX.Element {
             : ''
 
       setOcrText(text)
+      setOcrBlocks(response.result?.result?.blocks ?? [])
+      setOcrPreviews(response.result?.result?.previews ?? [])
+      setSelectedPreviewPage(1)
+      setSelectedBlockId('')
+      setResultView('text')
       const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1)
       setOcrMeta(
         `${selectedFiles.length} ${selectedFiles.length === 1 ? 'file' : 'files'} · ${elapsed}s`
@@ -618,6 +657,18 @@ function App(): React.JSX.Element {
     if (!ocrText) return
     try {
       await navigator.clipboard.writeText(ocrText)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1600)
+    } catch (error) {
+      setOcrError(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  async function copyBlock(block: OCRBlock): Promise<void> {
+    if (!block.text) return
+    setSelectedBlockId(block.id)
+    try {
+      await navigator.clipboard.writeText(block.text)
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1600)
     } catch (error) {
@@ -1038,6 +1089,33 @@ function App(): React.JSX.Element {
             </div>
             <div className="flex items-center gap-2">
               {savedNotice && <span className="mr-1 text-xs text-emerald-600">{savedNotice}</span>}
+              {ocrText && (
+                <div className="flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setResultView('text')}
+                    className={`h-8 rounded-md px-3 text-xs font-medium transition ${
+                      resultView === 'text'
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    Text
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setResultView('preview')}
+                    disabled={ocrPreviews.length === 0}
+                    className={`h-8 rounded-md px-3 text-xs font-medium transition ${
+                      resultView === 'preview'
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-500 hover:text-slate-800'
+                    } disabled:cursor-not-allowed disabled:opacity-40`}
+                  >
+                    Preview
+                  </button>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => void copyResult()}
@@ -1073,12 +1151,80 @@ function App(): React.JSX.Element {
                 </div>
               </div>
             ) : ocrText ? (
-              <textarea
-                readOnly
-                value={ocrText}
-                spellCheck={false}
-                className="h-full w-full resize-none border-0 bg-transparent px-6 py-5 font-mono text-[13px] leading-6 text-slate-800 outline-none"
-              />
+              resultView === 'text' ? (
+                <textarea
+                  readOnly
+                  value={ocrText}
+                  spellCheck={false}
+                  className="h-full w-full resize-none border-0 bg-white px-5 py-4 font-mono text-[12px] leading-6 text-slate-800 outline-none"
+                />
+              ) : (
+                <div className="flex min-h-0 flex-col bg-slate-50">
+                  {ocrPreviews.length > 0 && (
+                    <div className="flex h-11 shrink-0 items-center gap-2 border-b border-slate-200 px-3">
+                      <span className="text-xs font-medium text-slate-500">Page</span>
+                      <select
+                        value={selectedPreviewPage}
+                        onChange={(event) => setSelectedPreviewPage(Number(event.target.value))}
+                        className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 outline-none"
+                      >
+                        {ocrPreviews.map((preview) => (
+                          <option key={preview.page} value={preview.page}>
+                            {preview.page}
+                          </option>
+                        ))}
+                      </select>
+                      {ocrPreviews.length > 1 && (
+                        <span className="ml-auto text-xs text-slate-400">
+                          {ocrPreviews.length} pages
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-4">
+                    {ocrPreviews.find((preview) => preview.page === selectedPreviewPage)
+                      ?.previewUrl ? (
+                      <div className="relative max-h-full max-w-full overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
+                        <img
+                          src={
+                            ocrPreviews.find((preview) => preview.page === selectedPreviewPage)
+                              ?.previewUrl
+                          }
+                          alt={`OCR page ${selectedPreviewPage}`}
+                          className="block max-h-[calc(100vh-210px)] max-w-full object-contain"
+                        />
+                        {ocrBlocks
+                          .filter((block) => block.page === selectedPreviewPage)
+                          .map((block) => (
+                            <button
+                              key={block.id}
+                              type="button"
+                              title={block.text || block.label}
+                              aria-label={`Copy ${block.label || 'OCR'} text: ${block.text}`}
+                              onClick={() => void copyBlock(block)}
+                              className={`absolute cursor-pointer border-2 transition ${
+                                selectedBlockId === block.id
+                                  ? 'border-emerald-500 bg-emerald-400/25'
+                                  : 'border-sky-500/80 bg-sky-400/10 hover:border-sky-600 hover:bg-sky-400/20'
+                              }`}
+                              style={{
+                                left: `${block.x}%`,
+                                top: `${block.y}%`,
+                                width: `${block.width}%`,
+                                height: `${block.height}%`
+                              }}
+                            />
+                          ))}
+                      </div>
+                    ) : (
+                      <div className="text-center">
+                        <ImageIcon className="mx-auto h-8 w-8 text-slate-300" />
+                        <p className="mt-2 text-xs text-slate-400">Preview unavailable</p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )
             ) : (
               <div className="flex h-full items-center justify-center px-8 text-center">
                 <div>
