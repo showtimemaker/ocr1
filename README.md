@@ -9,6 +9,13 @@ An **offline OCR** desktop application powered by **open-source models** — doc
 - **[MLX-VLM](https://github.com/ml-explore/mlx-vlm)** — vision-language model inference on Apple Silicon (MLX)
 - **Open-source OCR models** — document OCR for images and PDFs
 
+## Usage
+
+1. Choose one or more PNG, JPG, TIFF, WebP, or PDF files.
+2. Select and download a local OCR model.
+3. Adjust the prompt or output limit if needed.
+4. Run OCR, then copy or save the recognized text.
+
 
 ## License
 

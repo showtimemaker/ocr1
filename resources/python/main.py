@@ -5,6 +5,7 @@ import gc
 import json
 import os
 import sys
+import tempfile
 from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any
@@ -53,6 +54,76 @@ def resolve_image_path(value: str) -> str:
     if not path.is_file():
         raise ProtocolError(f"Image path is not a file: {path}")
     return str(path)
+
+
+def render_pdf_pages(pdf_path: str, output_dir: str) -> list[str]:
+    try:
+        import fitz
+    except ImportError as error:
+        raise ProtocolError(
+            "PDF support is unavailable because PyMuPDF is not installed."
+        ) from error
+
+    path = resolve_local_path(pdf_path, must_exist=False)
+    if not path.is_file():
+        raise ProtocolError(f"PDF path is not a file: {path}")
+
+    try:
+        document = fitz.open(str(path))
+    except Exception as error:
+        raise ProtocolError(
+            f"Could not open PDF {path}: {error.__class__.__name__}: {error}"
+        ) from error
+
+    rendered: list[str] = []
+    try:
+        if getattr(document, "needs_pass", False):
+            raise ProtocolError(f"PDF is password-protected: {path}")
+
+        page_count = int(getattr(document, "page_count", 0))
+        if page_count <= 0:
+            raise ProtocolError(f"PDF contains no pages: {path}")
+
+        output_path = Path(output_dir)
+        output_path.mkdir(parents=True, exist_ok=True)
+
+        for page_index in range(page_count):
+            page = document.load_page(page_index)
+            pixmap = page.get_pixmap(matrix=fitz.Matrix(2.0, 2.0), alpha=False)
+            page_path = output_path / f"{path.stem}-page-{page_index + 1:04d}.png"
+            pixmap.save(str(page_path))
+            if not page_path.is_file():
+                raise ProtocolError(f"Could not render PDF page {page_index + 1}: {path}")
+            rendered.append(str(page_path.resolve()))
+    except ProtocolError:
+        raise
+    except Exception as error:
+        raise ProtocolError(
+            f"Could not render PDF {path}: {error.__class__.__name__}: {error}"
+        ) from error
+    finally:
+        close = getattr(document, "close", None)
+        if callable(close):
+            close()
+
+    return rendered
+
+
+def expand_document_inputs(paths: list[str], output_dir: str) -> list[str]:
+    expanded: list[str] = []
+    for value in paths:
+        if not isinstance(value, str) or not value.strip():
+            raise ProtocolError("Each document path must be a non-empty string.")
+
+        path = resolve_local_path(value, must_exist=False)
+        if not path.is_file():
+            raise ProtocolError(f"Document path is not a file: {path}")
+
+        if path.suffix.lower() == ".pdf":
+            expanded.extend(render_pdf_pages(str(path), output_dir))
+        else:
+            expanded.append(resolve_image_path(str(path)))
+    return expanded
 
 
 def get_mlx_vlm():
@@ -194,41 +265,37 @@ def run_local_ocr(payload: dict[str, Any]) -> dict[str, Any]:
     elif not isinstance(images, list):
         raise ProtocolError("images must be a local file path or a list of paths.")
 
-    image_argument: str | list[str] | None
-    if images is None:
-        image_argument = None
-    elif isinstance(images, list):
-        if not images:
-            image_argument = None
-        else:
-            if not all(isinstance(image, str) for image in images):
-                raise ProtocolError("Each image path must be a string.")
-            image_argument = (
-                resolve_image_path(images[0])
-                if len(images) == 1
-                else [resolve_image_path(image) for image in images]
-            )
+    if not isinstance(images, list) or not images:
+        raise ProtocolError("At least one local image or PDF path is required.")
+    if not all(isinstance(image, str) for image in images):
+        raise ProtocolError("Each document path must be a string.")
 
-    model_info = load_local_model(model_path)
-    cached = MODEL_CACHE[str(resolve_local_path(model_path))]
-    model, processor = cached
+    with tempfile.TemporaryDirectory(prefix="ocr1-pdf-") as temporary_directory:
+        document_paths = expand_document_inputs(images, temporary_directory)
+        image_argument: str | list[str] = (
+            document_paths[0] if len(document_paths) == 1 else document_paths
+        )
 
-    _mlx_vlm, _load, generate = get_mlx_vlm()
-    try:
-        with redirect_stdout(sys.stderr):
-            result = generate(
-                model,
-                processor,
-                prompt,
-                image=image_argument,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                verbose=False,
-            )
-    except Exception as error:
-        raise ProtocolError(
-            f"OCR generation failed: {error.__class__.__name__}: {error}"
-        ) from error
+        model_info = load_local_model(model_path)
+        cached = MODEL_CACHE[str(resolve_local_path(model_path))]
+        model, processor = cached
+
+        _mlx_vlm, _load, generate = get_mlx_vlm()
+        try:
+            with redirect_stdout(sys.stderr):
+                result = generate(
+                    model,
+                    processor,
+                    prompt,
+                    image=image_argument,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    verbose=False,
+                )
+        except Exception as error:
+            raise ProtocolError(
+                f"OCR generation failed: {error.__class__.__name__}: {error}"
+            ) from error
 
     serialized = serialize_result(result)
     return {

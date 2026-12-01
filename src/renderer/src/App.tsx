@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 type PythonStatus = {
   ok: boolean
@@ -15,12 +15,6 @@ type PythonStatus = {
   assetName?: string
   assetUrl?: string
   message?: string
-}
-
-type PythonProgress = {
-  phase: 'checking' | 'downloading' | 'extracting' | 'verifying' | 'installing' | 'running'
-  message: string
-  percent?: number
 }
 
 type PythonDependenciesStatus = {
@@ -48,11 +42,6 @@ type PythonEntryStatus = {
   exitCode?: number | null
   signal?: NodeJS.Signals | null
   message: string
-}
-
-type PythonEntryOutput = {
-  stream: 'stdout' | 'stderr'
-  text: string
 }
 
 type SupportedModel = {
@@ -94,10 +83,33 @@ type ModelStatus = {
   message?: string
 }
 
-function formatBytes(bytes?: number): string {
-  if (bytes === undefined || bytes <= 0) {
-    return ''
+type OCRResponse = {
+  id?: string
+  ok: boolean
+  action?: string
+  result?: {
+    model_path?: string
+    text?: string
+    result?: {
+      text?: string
+    }
   }
+  error?: string
+}
+
+type SelectFilesResponse = {
+  canceled: boolean
+  paths: string[]
+}
+
+type SaveTextResponse = {
+  canceled: boolean
+  filePath?: string
+  message?: string
+}
+
+function formatBytes(bytes?: number): string {
+  if (bytes === undefined || bytes <= 0) return ''
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
   const exponent = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1)
   const value = bytes / Math.pow(1024, exponent)
@@ -116,33 +128,203 @@ function getQuantizationRepo(model: SupportedModel, quantizationId: string): str
   return quantization?.repo ?? ''
 }
 
+function fileName(filePath: string): string {
+  return filePath.split(/[\\/]/).filter(Boolean).pop() ?? filePath
+}
+
+function fileExtension(filePath: string): string {
+  const name = fileName(filePath)
+  const dot = name.lastIndexOf('.')
+  return dot >= 0 ? name.slice(dot + 1).toLowerCase() : ''
+}
+
+function isPdf(filePath: string): boolean {
+  return fileExtension(filePath) === 'pdf'
+}
+
+function DocumentIcon({ className = 'h-5 w-5' }: { className?: string }): React.JSX.Element {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M7 3.75h7l3.25 3.25V20.25H7V3.75Z"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M14 3.75V7h3.25M9.5 11.5h5.25M9.5 14.5h5.25M9.5 17.5h3.5"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
+
+function ImageIcon({ className = 'h-5 w-5' }: { className?: string }): React.JSX.Element {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect
+        x="3.5"
+        y="4.5"
+        width="17"
+        height="15"
+        rx="2.5"
+        stroke="currentColor"
+        strokeWidth="1.7"
+      />
+      <circle cx="8.5" cy="9.5" r="1.5" stroke="currentColor" strokeWidth="1.7" />
+      <path
+        d="m5.5 17 4.25-4.25 3 3 2.25-2.25 3.5 3.5"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function FolderIcon({ className = 'h-5 w-5' }: { className?: string }): React.JSX.Element {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M3.5 7.5v10A2.5 2.5 0 0 0 6 20h12a2.5 2.5 0 0 0 2.5-2.5v-7A2.5 2.5 0 0 0 18 8h-6l-2-2H6A2.5 2.5 0 0 0 3.5 8.5v-1Z"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function CpuIcon({ className = 'h-5 w-5' }: { className?: string }): React.JSX.Element {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="6" y="6" width="12" height="12" rx="2" stroke="currentColor" strokeWidth="1.7" />
+      <rect x="9" y="9" width="6" height="6" rx="1" stroke="currentColor" strokeWidth="1.7" />
+      <path
+        d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
+
+function CopyIcon({ className = 'h-4 w-4' }: { className?: string }): React.JSX.Element {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="8" y="8" width="11" height="11" rx="2" stroke="currentColor" strokeWidth="1.7" />
+      <path
+        d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
+
+function DownloadIcon({ className = 'h-4 w-4' }: { className?: string }): React.JSX.Element {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4.5 20h15"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function TrashIcon({ className = 'h-4 w-4' }: { className?: string }): React.JSX.Element {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M4 7h16M9 7V4.5h6V7m3 0-1 13H7L6 7m4 4v5m4-5v5"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function PlayIcon({ className = 'h-5 w-5' }: { className?: string }): React.JSX.Element {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="m8.5 5.5 9 6.5-9 6.5v-13Z" fill="currentColor" />
+    </svg>
+  )
+}
+
+function CheckIcon({ className = 'h-4 w-4' }: { className?: string }): React.JSX.Element {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="m5 12.5 4.25 4.25L19 7"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function Spinner({ className = 'h-4 w-4' }: { className?: string }): React.JSX.Element {
+  return (
+    <svg className={`${className} animate-spin`} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="3" opacity="0.25" />
+      <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+    </svg>
+  )
+}
+
 function App(): React.JSX.Element {
-  const [status, setStatus] = useState<PythonStatus>()
+  const [pythonStatus, setPythonStatus] = useState<PythonStatus>()
   const [dependenciesStatus, setDependenciesStatus] = useState<PythonDependenciesStatus>()
   const [entryStatus, setEntryStatus] = useState<PythonEntryStatus>()
-  const [entryOutput, setEntryOutput] = useState('')
-  const [progress, setProgress] = useState<PythonProgress>()
-  const [working, setWorking] = useState(false)
+  const [runtimeWorking, setRuntimeWorking] = useState(false)
+  const [runtimeNotice, setRuntimeNotice] = useState('')
+
   const [models, setModels] = useState<SupportedModel[]>([])
   const [modelStatuses, setModelStatuses] = useState<Record<string, ModelStatus>>({})
   const [modelProgress, setModelProgress] = useState<ModelProgressEvent>()
   const [modelWorking, setModelWorking] = useState(false)
-  const [selectedQuantizations, setSelectedQuantizations] = useState<Record<string, string>>({})
-  const [customModelId, setCustomModelId] = useState('')
-  const [modelLoadingId, setModelLoadingId] = useState<string>()
-  const [loadedModelPaths, setLoadedModelPaths] = useState<Record<string, string>>({})
+  const [selectedModelRepo, setSelectedModelRepo] = useState('')
+  const [removingModel, setRemovingModel] = useState('')
+
+  const [selectedFiles, setSelectedFiles] = useState<string[]>([])
+  const [selectingFiles, setSelectingFiles] = useState(false)
+  const [prompt, setPrompt] = useState(
+    'Extract all text exactly as shown. Preserve layout, reading order, tables, line breaks, and page breaks. Do not add explanations.'
+  )
+  const [maxTokens, setMaxTokens] = useState(8192)
+
+  const [ocrRunning, setOcrRunning] = useState(false)
+  const [ocrText, setOcrText] = useState('')
+  const [ocrError, setOcrError] = useState('')
+  const [ocrMeta, setOcrMeta] = useState('')
+  const [copied, setCopied] = useState(false)
+  const [savedNotice, setSavedNotice] = useState('')
 
   useEffect(() => {
     let active = true
 
     void window.api
       .getPythonStatus()
-      .then((nextStatus: PythonStatus) => {
-        if (active) setStatus(nextStatus)
+      .then((nextStatus) => {
+        if (active) setPythonStatus(nextStatus as PythonStatus)
       })
       .catch((error: unknown) => {
         if (active) {
-          setStatus({
+          setPythonStatus({
             ok: false,
             exists: false,
             healthy: false,
@@ -159,48 +341,29 @@ function App(): React.JSX.Element {
 
     void window.api
       .getPythonDependenciesStatus()
-      .then((nextStatus: PythonDependenciesStatus) => {
-        if (active) setDependenciesStatus(nextStatus)
-      })
-      .catch((error: unknown) => {
-        if (active) {
-          setDependenciesStatus((previous) =>
-            previous
-              ? {
-                  ...previous,
-                  ok: false,
-                  healthy: false,
-                  valid: false,
-                  state: 'invalid',
-                  message: error instanceof Error ? error.message : String(error)
-                }
-              : undefined
-          )
-        }
-      })
-
-    void window.api
-      .getPythonEntryStatus()
-      .then((nextStatus: PythonEntryStatus) => {
-        if (active) setEntryStatus(nextStatus)
+      .then((nextStatus) => {
+        if (active) setDependenciesStatus(nextStatus as PythonDependenciesStatus)
       })
       .catch(() => undefined)
 
-    const unsubscribeStatus = window.api.onPythonStatus((nextStatus) => {
-      setStatus(nextStatus as PythonStatus)
+    void window.api
+      .getPythonEntryStatus()
+      .then((nextStatus) => {
+        if (active) setEntryStatus(nextStatus as PythonEntryStatus)
+      })
+      .catch(() => undefined)
+
+    const unsubscribePythonStatus = window.api.onPythonStatus((nextStatus) => {
+      setPythonStatus(nextStatus as PythonStatus)
     })
-    const unsubscribeProgress = window.api.onPythonProgress((nextProgress) => {
-      setProgress(nextProgress as PythonProgress)
-    })
-    const unsubscribeDependenciesStatus = window.api.onPythonDependenciesStatus((nextStatus) => {
+    const unsubscribePythonDependencies = window.api.onPythonDependenciesStatus((nextStatus) => {
       setDependenciesStatus(nextStatus as PythonDependenciesStatus)
     })
     const unsubscribeEntryStatus = window.api.onPythonEntryStatus((nextStatus) => {
       setEntryStatus(nextStatus as PythonEntryStatus)
     })
-    const unsubscribeEntryOutput = window.api.onPythonEntryOutput((nextOutput) => {
-      const output = nextOutput as PythonEntryOutput
-      setEntryOutput((previous) => `${previous}${output.text}`)
+    const unsubscribeModelProgress = window.api.onModelProgress((nextProgress) => {
+      setModelProgress(nextProgress as ModelProgressEvent)
     })
 
     void window.api
@@ -209,89 +372,81 @@ function App(): React.JSX.Element {
         const items = (list as SupportedModel[]) ?? []
         if (!active) return
         setModels(items)
+
         for (const item of items) {
-          const repo = getQuantizationRepo(item, getDefaultQuantizationId(item))
-          if (!repo) continue
-          void window.api
-            .getModelStatus(repo)
-            .then((nextStatus) => {
-              if (active) {
+          for (const quantization of item.quantizations) {
+            void window.api
+              .getModelStatus(quantization.repo)
+              .then((nextStatus) => {
+                if (!active) return
                 setModelStatuses((previous) => ({
                   ...previous,
-                  [repo]: nextStatus as ModelStatus
+                  [quantization.repo]: nextStatus as ModelStatus
                 }))
-              }
-            })
-            .catch(() => undefined)
+              })
+              .catch(() => undefined)
+          }
+        }
+
+        if (items.length > 0) {
+          setSelectedModelRepo((previous) => {
+            if (previous) return previous
+            const first = items[0]
+            return getQuantizationRepo(first, getDefaultQuantizationId(first))
+          })
         }
       })
       .catch(() => undefined)
 
-    const unsubscribeModelProgress = window.api.onModelProgress((nextProgress) => {
-      setModelProgress(nextProgress as ModelProgressEvent)
-    })
-
     return () => {
       active = false
-      unsubscribeStatus()
-      unsubscribeProgress()
-      unsubscribeDependenciesStatus()
+      unsubscribePythonStatus()
+      unsubscribePythonDependencies()
       unsubscribeEntryStatus()
-      unsubscribeEntryOutput()
       unsubscribeModelProgress()
     }
   }, [])
 
-  async function ensurePython(force = false): Promise<void> {
-    setWorking(true)
-    setProgress(undefined)
+  const modelOptions = useMemo(
+    () =>
+      models.flatMap((model) =>
+        model.quantizations.map((quantization) => ({
+          repo: quantization.repo,
+          label: `${model.name} · ${quantization.label}`,
+          description: model.description,
+          license: model.license
+        }))
+      ),
+    [models]
+  )
+
+  const selectedModel = modelOptions.find((item) => item.repo === selectedModelRepo)
+  const selectedModelStatus = selectedModelRepo ? modelStatuses[selectedModelRepo] : undefined
+  const modelReady = selectedModelStatus?.ok === true
+  const runtimeReady = pythonStatus?.ok === true && dependenciesStatus?.ok === true
+
+  const runtimeStatusText = runtimeReady
+    ? 'Runtime ready'
+    : pythonStatus?.state === 'unsupported'
+      ? 'Unsupported platform'
+      : pythonStatus?.state === 'invalid'
+        ? 'Runtime needs repair'
+        : 'Preparing runtime'
+
+  async function ensureRuntime(force = false): Promise<void> {
+    setRuntimeWorking(true)
+    setRuntimeNotice('')
     try {
       const nextStatus = force ? await window.api.repairPython() : await window.api.ensurePython()
-      setStatus(nextStatus as PythonStatus)
-    } catch (error) {
-      setStatus((previous) =>
-        previous
-          ? {
-              ...previous,
-              ok: false,
-              healthy: false,
-              valid: false,
-              state: 'invalid',
-              message: error instanceof Error ? error.message : String(error)
-            }
-          : undefined
-      )
-    } finally {
-      setWorking(false)
-      setProgress(undefined)
-    }
-  }
+      setPythonStatus(nextStatus as PythonStatus)
 
-  async function startPythonEntry(): Promise<void> {
-    setWorking(true)
-    setEntryOutput('')
-    try {
-      const nextStatus = await window.api.startPythonEntry([])
-      setEntryStatus(nextStatus as PythonEntryStatus)
+      const nextDependencies = await window.api.getPythonDependenciesStatus()
+      setDependenciesStatus(nextDependencies as PythonDependenciesStatus)
+      setRuntimeNotice(force ? 'Runtime repaired.' : 'Runtime is ready.')
     } catch (error) {
-      setEntryStatus({
-        running: false,
-        message: error instanceof Error ? error.message : String(error)
-      })
+      setRuntimeNotice(error instanceof Error ? error.message : String(error))
     } finally {
-      setWorking(false)
-    }
-  }
-
-  async function stopPythonEntry(): Promise<void> {
-    try {
-      const nextStatus = await window.api.stopPythonEntry()
-      setEntryStatus(nextStatus as PythonEntryStatus)
-    } catch (error) {
-      setEntryStatus({
-        running: false,
-        message: error instanceof Error ? error.message : String(error)
-      })
+      setRuntimeWorking(false)
     }
   }
 
@@ -311,9 +466,7 @@ function App(): React.JSX.Element {
 
   async function downloadModel(modelId: string): Promise<void> {
     const id = modelId.trim()
-    if (!id) {
-      return
-    }
+    if (!id) return
     setModelWorking(true)
     setModelProgress(undefined)
     try {
@@ -340,19 +493,13 @@ function App(): React.JSX.Element {
 
   async function removeModel(modelId: string): Promise<void> {
     const id = modelId.trim()
-    if (!id) {
-      return
-    }
-    setModelWorking(true)
+    if (!id) return
+    setRemovingModel(id)
     try {
       await window.api.removeModel(id)
       setModelStatuses((previous) => ({
         ...previous,
-        [id]: {
-          ...(previous[id] ?? emptyModelStatus(id)),
-          ...emptyModelStatus(id),
-          message: 'Model removed.'
-        }
+        [id]: emptyModelStatus(id)
       }))
     } catch (error) {
       setModelStatuses((previous) => ({
@@ -364,322 +511,492 @@ function App(): React.JSX.Element {
         }
       }))
     } finally {
-      setModelWorking(false)
+      setRemovingModel('')
     }
   }
 
-  async function loadLocalModel(modelStatus: ModelStatus): Promise<void> {
-    if (!modelStatus.ok || !modelStatus.rootDir) {
+  async function selectFiles(): Promise<void> {
+    setSelectingFiles(true)
+    try {
+      const response = (await window.api.selectInputFiles()) as SelectFilesResponse
+      if (!response.canceled) {
+        setSelectedFiles((previous) =>
+          Array.from(new Set([...previous, ...(response.paths ?? [])]))
+        )
+        setOcrError('')
+      }
+    } catch (error) {
+      setOcrError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSelectingFiles(false)
+    }
+  }
+
+  function removeFile(filePath: string): void {
+    setSelectedFiles((previous) => previous.filter((item) => item !== filePath))
+  }
+
+  async function runOCR(): Promise<void> {
+    if (selectedFiles.length === 0) {
+      setOcrError('Please select at least one image or PDF.')
+      return
+    }
+    if (!runtimeReady) {
+      setOcrError('The local runtime is not ready. Check the runtime status below.')
+      return
+    }
+    if (!selectedModelStatus?.ok || !selectedModelStatus.rootDir) {
+      setOcrError('Please download and select an OCR model first.')
       return
     }
 
-    setModelLoadingId(modelStatus.rootDir)
+    setOcrRunning(true)
+    setOcrError('')
+    setOcrMeta('')
+    setSavedNotice('')
+    const startedAt = Date.now()
+
     try {
-      const response = (await window.api.loadLocalModel(modelStatus.rootDir)) as {
-        ok?: boolean
-        error?: string
-        result?: { model_path?: string }
+      let status = entryStatus
+      if (!status?.running) {
+        status = (await window.api.startPythonEntry([])) as PythonEntryStatus
+        setEntryStatus(status)
       }
-      if (response.ok) {
-        const loadedPath = response.result?.model_path ?? modelStatus.rootDir
-        setLoadedModelPaths((previous) => ({
-          ...previous,
-          [modelStatus.rootDir]: loadedPath
-        }))
-        setEntryOutput((previous) => `${previous}Loaded local model: ${loadedPath}\n`)
-      } else {
-        setEntryOutput(
-          (previous) => `${previous}Model load failed: ${response.error ?? 'Unknown error'}\n`
-        )
+      if (!status.running) {
+        throw new Error(status.message || 'The OCR runtime could not start.')
       }
-    } catch (error) {
-      setEntryOutput(
-        (previous) =>
-          `${previous}Model load failed: ${error instanceof Error ? error.message : String(error)}\n`
+
+      const response = (await window.api.runLocalOCR(
+        selectedModelStatus.rootDir,
+        selectedFiles,
+        prompt.trim() || undefined,
+        maxTokens,
+        0
+      )) as OCRResponse
+
+      if (!response.ok) {
+        throw new Error(response.error || 'OCR failed.')
+      }
+
+      const text =
+        typeof response.result?.text === 'string'
+          ? response.result.text
+          : typeof response.result?.result?.text === 'string'
+            ? response.result.result.text
+            : ''
+
+      setOcrText(text)
+      const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1)
+      setOcrMeta(
+        `${selectedFiles.length} ${selectedFiles.length === 1 ? 'file' : 'files'} · ${elapsed}s`
       )
+    } catch (error) {
+      setOcrError(error instanceof Error ? error.message : String(error))
     } finally {
-      setModelLoadingId(undefined)
+      setOcrRunning(false)
     }
   }
 
-  const statusText =
-    status?.state === 'ready'
-      ? `Python ${status.version ?? status.expectedVersion} ready`
-      : status?.state === 'unsupported'
-        ? 'This platform is not supported'
-        : status?.state === 'invalid'
-          ? 'Python environment needs repair'
-          : 'Python environment missing'
+  async function copyResult(): Promise<void> {
+    if (!ocrText) return
+    try {
+      await navigator.clipboard.writeText(ocrText)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1600)
+    } catch (error) {
+      setOcrError(error instanceof Error ? error.message : String(error))
+    }
+  }
 
-  const dependenciesStatusText =
-    dependenciesStatus?.state === 'ready'
-      ? 'Requirements installed'
-      : dependenciesStatus?.state === 'invalid'
-        ? 'Dependencies need repair'
-        : 'Dependencies missing'
+  async function saveResult(): Promise<void> {
+    if (!ocrText) return
+    try {
+      const response = (await window.api.saveTextFile(
+        ocrText,
+        'ocr-result.txt'
+      )) as SaveTextResponse
+      if (!response.canceled) {
+        setSavedNotice(response.filePath ? `Saved to ${fileName(response.filePath)}` : 'Saved.')
+      }
+    } catch (error) {
+      setOcrError(error instanceof Error ? error.message : String(error))
+    }
+  }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-neutral-900 px-6 text-neutral-100">
-      <main className="w-full max-w-xl rounded-2xl border border-neutral-700 bg-neutral-950 p-6 shadow-2xl">
-        <h1 className="text-2xl font-semibold tracking-wide">ocr1</h1>
-        <section className="mt-5 rounded-xl border border-neutral-800 bg-neutral-900 p-4">
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <p className="text-sm text-neutral-400">Standalone runtime</p>
-              <p className="mt-1 font-medium">{statusText}</p>
-            </div>
-            <span
-              className={`h-3 w-3 shrink-0 rounded-full ${
-                status?.ok ? 'bg-emerald-400' : 'bg-amber-400'
-              }`}
-            />
+    <div className="h-screen min-h-[640px] overflow-hidden bg-[#f1f3f6] text-slate-900">
+      <header className="flex h-16 items-center justify-between border-b border-slate-200 bg-white px-6">
+        <div className="flex items-center gap-3">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950 text-white shadow-sm">
+            <DocumentIcon className="h-5 w-5" />
           </div>
-          {status?.message && (
-            <p className="mt-3 break-words text-sm text-neutral-400">{status.message}</p>
-          )}
-          {progress?.message && <p className="mt-3 text-sm text-sky-300">{progress.message}</p>}
-          {status?.rootDir && (
-            <p className="mt-3 break-all text-xs text-neutral-500">{status.rootDir}</p>
-          )}
-        </section>
-        <section className="mt-3 rounded-xl border border-neutral-800 bg-neutral-900 p-4">
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <p className="text-sm text-neutral-400">resources/python/requirements.txt</p>
-              <p className="mt-1 font-medium">{dependenciesStatusText}</p>
-            </div>
-            <span
-              className={`h-3 w-3 shrink-0 rounded-full ${
-                dependenciesStatus?.ok ? 'bg-emerald-400' : 'bg-amber-400'
-              }`}
-            />
+          <div>
+            <div className="text-[15px] font-semibold tracking-tight">OCR1</div>
+            <div className="text-xs text-slate-500">Offline document recognition</div>
           </div>
-          {dependenciesStatus?.message && (
-            <p className="mt-3 break-words text-sm text-neutral-400">
-              {dependenciesStatus.message}
-            </p>
-          )}
-        </section>
-        {entryStatus && (
-          <section className="mt-3 rounded-xl border border-neutral-800 bg-neutral-900 p-4">
-            <p className="text-sm text-neutral-400">resources/python/main.py</p>
-            <p className="mt-1 font-medium">
-              {entryStatus.running ? 'Python entry running' : entryStatus.message}
-            </p>
-            {entryOutput && (
-              <pre className="mt-3 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-neutral-950 p-3 text-xs text-neutral-300">
-                {entryOutput}
-              </pre>
-            )}
-          </section>
-        )}
-        <section className="mt-3 rounded-xl border border-neutral-800 bg-neutral-900 p-4">
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <p className="text-sm text-neutral-400">Hugging Face models</p>
-              <p className="mt-1 font-medium">mlx-community OCR models</p>
-            </div>
-            {modelProgress?.percent !== undefined && (
-              <span className="text-sm font-medium text-sky-300">{modelProgress.percent}%</span>
-            )}
-          </div>
+        </div>
+        <div className="flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600">
+          <span
+            className={`h-2 w-2 rounded-full ${runtimeReady ? 'bg-emerald-500' : 'bg-amber-400'}`}
+          />
+          {runtimeStatusText}
+        </div>
+      </header>
 
-          <div className="mt-3 space-y-2">
-            {models.map((model) => {
-              const selectedQuantizationId =
-                selectedQuantizations[model.name] ?? getDefaultQuantizationId(model)
-              const repo = getQuantizationRepo(model, selectedQuantizationId)
-              const modelStatus = modelStatuses[repo]
-              const isReady = modelStatus?.ok === true
-              return (
-                <div
-                  key={model.name}
-                  className="rounded-lg border border-neutral-800 bg-neutral-950 p-3"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium">{model.name}</p>
-                      <p className="truncate text-xs text-neutral-500">{repo}</p>
-                      <p className="mt-1 line-clamp-2 text-xs text-neutral-400">
-                        {model.description}
-                      </p>
-                    </div>
-                    <span
-                      className={`mt-1 h-2.5 w-2.5 shrink-0 rounded-full ${
-                        isReady ? 'bg-emerald-400' : 'bg-amber-400'
-                      }`}
-                    />
-                  </div>
-                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                    <select
-                      value={selectedQuantizationId}
-                      onChange={(event) => {
-                        const quantizationId = event.target.value
-                        setSelectedQuantizations((previous) => ({
-                          ...previous,
-                          [model.name]: quantizationId
-                        }))
-                        const nextRepo = getQuantizationRepo(model, quantizationId)
-                        void window.api
-                          .getModelStatus(nextRepo)
-                          .then((nextStatus) => {
-                            setModelStatuses((previous) => ({
-                              ...previous,
-                              [nextRepo]: nextStatus as ModelStatus
-                            }))
-                          })
-                          .catch(() => undefined)
-                      }}
-                      className="rounded-md border border-neutral-700 bg-neutral-900 px-2 py-1.5 text-xs font-medium text-neutral-100 focus:border-sky-500 focus:outline-none"
-                    >
-                      {model.quantizations.map((quantization) => (
-                        <option key={quantization.id} value={quantization.id}>
-                          {quantization.label}
-                        </option>
-                      ))}
-                    </select>
-                    <span className="text-neutral-400">
-                      {isReady
-                        ? 'Downloaded'
-                        : modelStatus?.state === 'invalid'
-                          ? 'Needs repair'
-                          : 'Not downloaded'}
-                    </span>
-                    {modelStatus?.totalBytes !== undefined && (
-                      <span className="text-neutral-500">
-                        {formatBytes(modelStatus.totalBytes)}
-                      </span>
-                    )}
-                    <div className="ml-auto flex gap-2">
-                      {isReady && (
-                        <button
-                          type="button"
-                          disabled={modelLoadingId !== undefined}
-                          onClick={() => void loadLocalModel(modelStatus)}
-                          className="rounded-md border border-emerald-700 px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          {modelLoadingId === modelStatus.rootDir
-                            ? 'Loading...'
-                            : loadedModelPaths[modelStatus.rootDir]
-                              ? 'Loaded locally'
-                              : 'Load locally'}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={modelWorking}
-                        onClick={() => void downloadModel(repo)}
-                        className="rounded-md bg-sky-600 px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        {modelWorking && modelProgress?.modelId === repo
-                          ? 'Working...'
-                          : isReady
-                            ? 'Re-check'
-                            : 'Download'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={modelWorking}
-                        onClick={() => void removeModel(repo)}
-                        className="rounded-md border border-neutral-700 px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  </div>
-                  {modelStatus?.message && (
-                    <p className="mt-2 break-words text-xs text-neutral-400">
-                      {modelStatus.message}
-                    </p>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-
-          {modelProgress && (
-            <div className="mt-3">
-              <div className="flex items-center justify-between gap-3 text-xs text-sky-300">
-                <span className="break-all">{modelProgress.message}</span>
-                {modelProgress.percent !== undefined && <span>{modelProgress.percent}%</span>}
+      <main className="grid h-[calc(100vh-64px)] grid-cols-[360px_minmax(0,1fr)]">
+        <aside className="overflow-y-auto border-r border-slate-200 bg-white px-5 py-5">
+          <section>
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-semibold">Source</h2>
+                <p className="mt-0.5 text-xs text-slate-500">Images or PDF documents</p>
               </div>
-              {modelProgress.percent !== undefined && (
-                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-neutral-800">
-                  <div
-                    className="h-full rounded-full bg-sky-500 transition-all"
-                    style={{ width: `${modelProgress.percent}%` }}
-                  />
-                </div>
+              {selectedFiles.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedFiles([])}
+                  className="text-xs font-medium text-slate-500 hover:text-slate-800"
+                >
+                  Clear
+                </button>
               )}
             </div>
-          )}
 
-          <div className="mt-3 flex gap-2">
-            <input
-              type="text"
-              value={customModelId}
-              onChange={(event) => setCustomModelId(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  void downloadModel(customModelId)
-                }
-              }}
-              placeholder="owner/model-name (e.g. mlx-community/Qwen2-VL-2B-Instruct-8bit)"
-              className="min-w-0 flex-1 rounded-md border border-neutral-700 bg-neutral-950 px-3 py-2 text-sm text-neutral-100 placeholder:text-neutral-500 focus:border-sky-500 focus:outline-none"
+            <button
+              type="button"
+              onClick={() => void selectFiles()}
+              disabled={selectingFiles}
+              className="group flex w-full items-center justify-between rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-left transition hover:border-slate-500 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600">
+                  {selectingFiles ? <Spinner /> : <FolderIcon />}
+                </div>
+                <div>
+                  <div className="text-sm font-medium">
+                    {selectingFiles ? 'Opening files...' : 'Choose files'}
+                  </div>
+                  <div className="mt-0.5 text-xs text-slate-500">PNG, JPG, TIFF, WebP or PDF</div>
+                </div>
+              </div>
+              <span className="text-slate-400 transition group-hover:text-slate-700">＋</span>
+            </button>
+
+            {selectedFiles.length > 0 && (
+              <div className="mt-3 space-y-2">
+                {selectedFiles.map((filePath) => (
+                  <div
+                    key={filePath}
+                    className="flex items-center gap-3 rounded-xl border border-slate-200 px-3 py-2.5"
+                  >
+                    <div
+                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
+                        isPdf(filePath) ? 'bg-red-50 text-red-600' : 'bg-sky-50 text-sky-600'
+                      }`}
+                    >
+                      {isPdf(filePath) ? (
+                        <DocumentIcon className="h-5 w-5" />
+                      ) : (
+                        <ImageIcon className="h-5 w-5" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium">{fileName(filePath)}</p>
+                      <p className="mt-0.5 text-xs uppercase tracking-wide text-slate-400">
+                        {isPdf(filePath) ? 'PDF document' : 'Image'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${fileName(filePath)}`}
+                      onClick={() => removeFile(filePath)}
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <TrashIcon />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <div className="my-5 h-px bg-slate-100" />
+
+          <section>
+            <div className="mb-3">
+              <h2 className="text-sm font-semibold">Model</h2>
+              <p className="mt-0.5 text-xs text-slate-500">Choose a local OCR model</p>
+            </div>
+
+            <div className="relative">
+              <CpuIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <select
+                value={selectedModelRepo}
+                onChange={(event) => setSelectedModelRepo(event.target.value)}
+                disabled={modelOptions.length === 0}
+                className="h-11 w-full appearance-none rounded-xl border border-slate-200 bg-white pl-9 pr-9 text-sm font-medium text-slate-800 outline-none transition focus:border-slate-400 focus:ring-2 focus:ring-slate-100 disabled:opacity-60"
+              >
+                {modelOptions.length === 0 && <option value="">Loading models...</option>}
+                {modelOptions.map((option) => (
+                  <option key={option.repo} value={option.repo}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              <svg
+                className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                viewBox="0 0 20 20"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="m6 8 4 4 4-4"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </div>
+
+            {selectedModel && (
+              <div className="mt-3 rounded-xl border border-slate-200 px-3 py-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs text-slate-500">{selectedModel.description}</p>
+                    <p className="mt-1 truncate text-[11px] text-slate-400">{selectedModel.repo}</p>
+                  </div>
+                  <span
+                    className={`mt-0.5 h-2.5 w-2.5 shrink-0 rounded-full ${
+                      modelReady ? 'bg-emerald-500' : 'bg-amber-400'
+                    }`}
+                  />
+                </div>
+
+                <div className="mt-3 flex items-center justify-between gap-2">
+                  <div className="text-xs font-medium text-slate-600">
+                    {modelReady
+                      ? `${formatBytes(selectedModelStatus?.totalBytes) || 'Downloaded'}`
+                      : selectedModelStatus?.state === 'invalid'
+                        ? 'Needs repair'
+                        : 'Not downloaded'}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {modelReady && (
+                      <button
+                        type="button"
+                        onClick={() => void removeModel(selectedModelRepo)}
+                        disabled={removingModel === selectedModelRepo || modelWorking}
+                        className="rounded-lg px-2 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100 disabled:opacity-50"
+                      >
+                        {removingModel === selectedModelRepo ? 'Removing...' : 'Remove'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void downloadModel(selectedModelRepo)}
+                      disabled={modelWorking}
+                      className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {modelWorking && modelProgress?.modelId === selectedModelRepo
+                        ? 'Working...'
+                        : modelReady
+                          ? 'Recheck'
+                          : 'Download'}
+                    </button>
+                  </div>
+                </div>
+
+                {modelProgress?.modelId === selectedModelRepo && modelProgress.message && (
+                  <div className="mt-3">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                      <span className="truncate">{modelProgress.message}</span>
+                      {modelProgress.percent !== undefined && <span>{modelProgress.percent}%</span>}
+                    </div>
+                    {modelProgress.percent !== undefined && (
+                      <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-slate-100">
+                        <div
+                          className="h-full rounded-full bg-slate-800 transition-all"
+                          style={{ width: `${modelProgress.percent}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
+          <div className="my-5 h-px bg-slate-100" />
+
+          <section>
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-semibold">Options</h2>
+                <p className="mt-0.5 text-xs text-slate-500">OCR instructions</p>
+              </div>
+            </div>
+            <textarea
+              value={prompt}
+              onChange={(event) => setPrompt(event.target.value)}
+              rows={4}
+              className="w-full resize-none rounded-xl border border-slate-200 px-3 py-2.5 text-xs leading-5 text-slate-700 outline-none transition focus:border-slate-400 focus:ring-2 focus:ring-slate-100"
             />
-            <button
-              type="button"
-              disabled={modelWorking || !customModelId.trim()}
-              onClick={() => void downloadModel(customModelId)}
-              className="shrink-0 rounded-md border border-neutral-700 px-3 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              Check / Download
-            </button>
-          </div>
-          {customModelId.trim() && modelStatuses[customModelId.trim()] && (
-            <p className="mt-2 break-words text-xs text-neutral-400">
-              {modelStatuses[customModelId.trim()].message ??
-                `Model "${customModelId.trim()}" is ready.`}
-            </p>
-          )}
-        </section>
+            <div className="mt-3 flex items-center justify-between">
+              <label className="text-xs font-medium text-slate-600" htmlFor="max-tokens">
+                Max output
+              </label>
+              <select
+                id="max-tokens"
+                value={maxTokens}
+                onChange={(event) => setMaxTokens(Number(event.target.value))}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 outline-none focus:border-slate-400"
+              >
+                <option value={2048}>2K tokens</option>
+                <option value={4096}>4K tokens</option>
+                <option value={8192}>8K tokens</option>
+                <option value={16384}>16K tokens</option>
+              </select>
+            </div>
+          </section>
 
-        <div className="mt-4 flex flex-wrap gap-3">
           <button
             type="button"
-            disabled={working}
-            onClick={() => void ensurePython(false)}
-            className="rounded-lg bg-sky-600 px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
+            onClick={() => void runOCR()}
+            disabled={ocrRunning || selectedFiles.length === 0 || !modelReady}
+            className="mt-5 flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-slate-950 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
           >
-            {working ? 'Working...' : 'Check / Install'}
+            {ocrRunning ? (
+              <>
+                <Spinner />
+                Running OCR...
+              </>
+            ) : (
+              <>
+                <PlayIcon className="h-4 w-4" />
+                Run OCR
+              </>
+            )}
           </button>
-          <button
-            type="button"
-            disabled={working}
-            onClick={() => void ensurePython(true)}
-            className="rounded-lg border border-neutral-700 px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            Reinstall
-          </button>
-          {entryStatus?.running ? (
-            <button
-              type="button"
-              onClick={() => void stopPythonEntry()}
-              className="rounded-lg border border-red-700 px-4 py-2 text-sm font-medium"
-            >
-              Stop entry
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={working || !status?.ok || !dependenciesStatus?.ok}
-              onClick={() => void startPythonEntry()}
-              className="rounded-lg border border-neutral-700 px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              Start entry
-            </button>
+
+          {ocrError && (
+            <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs leading-5 text-red-700">
+              {ocrError}
+            </div>
           )}
-        </div>
+
+          <details className="mt-5 rounded-xl border border-slate-200 px-3 py-2.5">
+            <summary className="cursor-pointer text-xs font-medium text-slate-600">
+              Runtime setup
+            </summary>
+            <div className="mt-3 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-500">Python</span>
+                <span className={pythonStatus?.ok ? 'text-emerald-600' : 'text-amber-600'}>
+                  {pythonStatus?.ok ? 'Ready' : (pythonStatus?.state ?? 'Checking')}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-500">Dependencies</span>
+                <span className={dependenciesStatus?.ok ? 'text-emerald-600' : 'text-amber-600'}>
+                  {dependenciesStatus?.ok ? 'Ready' : (dependenciesStatus?.state ?? 'Checking')}
+                </span>
+              </div>
+              <div className="mt-2 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => void ensureRuntime(false)}
+                  disabled={runtimeWorking}
+                  className="flex-1 rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  {runtimeWorking ? 'Working...' : 'Check'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void ensureRuntime(true)}
+                  disabled={runtimeWorking}
+                  className="flex-1 rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Repair
+                </button>
+              </div>
+              {runtimeNotice && (
+                <p className="break-words pt-1 text-[11px] leading-4 text-slate-500">
+                  {runtimeNotice}
+                </p>
+              )}
+            </div>
+          </details>
+        </aside>
+
+        <section className="flex min-h-0 flex-col px-6 py-5">
+          <div className="flex h-10 shrink-0 items-center justify-between">
+            <div>
+              <h1 className="text-base font-semibold">OCR result</h1>
+              {ocrMeta ? (
+                <p className="mt-0.5 text-xs text-slate-500">{ocrMeta}</p>
+              ) : (
+                <p className="mt-0.5 text-xs text-slate-500">Recognized text will appear here</p>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              {savedNotice && <span className="mr-1 text-xs text-emerald-600">{savedNotice}</span>}
+              <button
+                type="button"
+                onClick={() => void copyResult()}
+                disabled={!ocrText}
+                className="flex h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:border-slate-300 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {copied ? <CheckIcon /> : <CopyIcon />}
+                {copied ? 'Copied' : 'Copy'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void saveResult()}
+                disabled={!ocrText}
+                className="flex h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:border-slate-300 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <DownloadIcon />
+                Save
+              </button>
+            </div>
+          </div>
+
+          <div className="relative mt-4 flex-1 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            {ocrRunning ? (
+              <div className="flex h-full items-center justify-center">
+                <div className="text-center">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-slate-700">
+                    <Spinner className="h-6 w-6" />
+                  </div>
+                  <p className="mt-3 text-sm font-medium text-slate-700">Recognizing text...</p>
+                  <p className="mt-1 text-xs text-slate-400">
+                    PDF pages are rendered locally before OCR
+                  </p>
+                </div>
+              </div>
+            ) : ocrText ? (
+              <textarea
+                readOnly
+                value={ocrText}
+                spellCheck={false}
+                className="h-full w-full resize-none border-0 bg-transparent px-6 py-5 font-mono text-[13px] leading-6 text-slate-800 outline-none"
+              />
+            ) : (
+              <div className="flex h-full items-center justify-center px-8 text-center">
+                <div>
+                  <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-slate-200 bg-slate-50 text-slate-400">
+                    <DocumentIcon className="h-7 w-7" />
+                  </div>
+                  <p className="mt-4 text-sm font-semibold text-slate-700">No OCR result yet</p>
+                  <p className="mt-1 text-xs leading-5 text-slate-400">
+                    Choose an image or PDF, select a model, and run OCR.
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
       </main>
     </div>
   )

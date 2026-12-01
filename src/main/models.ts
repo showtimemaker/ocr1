@@ -1,5 +1,5 @@
-import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, join, relative } from 'node:path'
 import catalogJson from './models.json'
 
 export const MODEL_MARKER_FILE = '.model.json'
@@ -288,6 +288,87 @@ async function pathExists(path: string): Promise<boolean> {
   }
 }
 
+interface LocalModelFile {
+  path: string
+  size: number
+}
+
+async function scanLocalModelFiles(rootDir: string): Promise<LocalModelFile[]> {
+  const files: LocalModelFile[] = []
+  const ignoredDirectories = new Set(['.git', '.hfd', 'assets', '__pycache__'])
+
+  async function scanDirectory(directory: string): Promise<void> {
+    let entries
+    try {
+      entries = await readdir(directory, { withFileTypes: true })
+    } catch {
+      return
+    }
+
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        if (!ignoredDirectories.has(entry.name)) {
+          await scanDirectory(join(directory, entry.name))
+        }
+        continue
+      }
+      if (!entry.isFile()) {
+        continue
+      }
+      if (
+        entry.name === '.DS_Store' ||
+        entry.name === '.gitattributes' ||
+        entry.name === MODEL_MARKER_FILE
+      ) {
+        continue
+      }
+
+      const filePath = join(directory, entry.name)
+      try {
+        const fileStat = await stat(filePath)
+        if (!fileStat.isFile()) {
+          continue
+        }
+        const relativePath = relative(rootDir, filePath).split('\\').join('/')
+        files.push({ path: relativePath, size: fileStat.size })
+      } catch {
+        // Ignore files that disappear while the directory is being scanned.
+      }
+    }
+  }
+
+  await scanDirectory(rootDir)
+  return files.sort((a, b) => a.path.localeCompare(b.path))
+}
+
+async function readExternalModelRevision(rootDir: string): Promise<string | undefined> {
+  try {
+    const metadata = JSON.parse(
+      await readFile(join(rootDir, '.hfd', 'repo_metadata.json'), 'utf8')
+    ) as { sha?: unknown }
+    if (typeof metadata.sha === 'string' && /^[A-Za-z0-9._-]+$/.test(metadata.sha)) {
+      return metadata.sha
+    }
+  } catch {
+    // Metadata from an external Hugging Face download is optional.
+  }
+
+  try {
+    const repoInfo = await readFile(join(rootDir, '.hfd', 'repo_info'), 'utf8')
+    const revision = repoInfo
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => /^[0-9A-Fa-f]{7,64}$/.test(line))
+    if (revision) {
+      return revision
+    }
+  } catch {
+    // Metadata from an external Hugging Face download is optional.
+  }
+
+  return undefined
+}
+
 async function readModelMarker(rootDir: string): Promise<ModelMarker | undefined> {
   try {
     const marker = JSON.parse(await readFile(join(rootDir, MODEL_MARKER_FILE), 'utf8'))
@@ -357,6 +438,75 @@ export async function checkModel(modelsRoot: string, modelId: string): Promise<M
 
   const marker = await readModelMarker(rootDir)
   if (!marker || marker.modelId !== id) {
+    if (exists) {
+      const localFiles = await scanLocalModelFiles(rootDir)
+      const hasConfig = localFiles.some((file) => file.path === 'config.json')
+      const weightFiles = localFiles.filter((file) => file.path.endsWith('.safetensors'))
+
+      if (hasConfig && weightFiles.length > 0) {
+        const missing: string[] = []
+        const indexFile = localFiles.find((file) => file.path === 'model.safetensors.index.json')
+        if (indexFile) {
+          try {
+            const index = JSON.parse(
+              await readFile(join(rootDir, ...indexFile.path.split('/')), 'utf8')
+            ) as { weight_map?: unknown }
+            if (
+              typeof index.weight_map === 'object' &&
+              index.weight_map !== null &&
+              !Array.isArray(index.weight_map)
+            ) {
+              const weightPaths = new Set(
+                Object.values(index.weight_map).filter(
+                  (value): value is string => typeof value === 'string'
+                )
+              )
+              for (const weightPath of weightPaths) {
+                try {
+                  const weightStat = await stat(join(rootDir, ...weightPath.split('/')))
+                  if (!weightStat.isFile()) {
+                    missing.push(weightPath)
+                  }
+                } catch {
+                  missing.push(weightPath)
+                }
+              }
+            }
+          } catch {
+            // A malformed index is handled as an invalid local model below.
+            missing.push(indexFile.path)
+          }
+        }
+
+        if (missing.length > 0) {
+          return {
+            ...baseStatus,
+            state: 'invalid',
+            exists,
+            files: localFiles.length,
+            totalBytes: localFiles.reduce((sum, file) => sum + file.size, 0),
+            details: { missing, mismatches: [] },
+            message: `Incomplete local model: missing ${missing.join(', ')}.`
+          }
+        }
+
+        const totalBytes = localFiles.reduce((sum, file) => sum + file.size, 0)
+        return {
+          ...baseStatus,
+          ok: true,
+          exists,
+          healthy: true,
+          valid: true,
+          state: 'ready',
+          revision: await readExternalModelRevision(rootDir),
+          files: localFiles.length,
+          totalBytes,
+          details: { missing: [], mismatches: [] },
+          message: `Model "${id}" is ready from local files.`
+        }
+      }
+    }
+
     return {
       ...baseStatus,
       state: 'missing',
@@ -507,21 +657,32 @@ export async function ensureModel(
     const onProgress = options.onProgress
     const rootDir = getModelRoot(modelsRoot, id)
 
-    onProgress?.({
-      phase: 'listing',
-      message: `Listing files for ${id}...`
-    })
-    const info = await listModelFiles(id, { ...options, fetchImpl })
-
     const current = await checkModel(modelsRoot, id)
 
     if (!options.force && current.ok) {
+      const existingMarker = await readModelMarker(rootDir)
+      if (!existingMarker || existingMarker.modelId !== id) {
+        const localFiles = await scanLocalModelFiles(rootDir)
+        const revision = current.revision ?? (await readExternalModelRevision(rootDir)) ?? 'local'
+        await writeModelMarker(rootDir, id, revision, localFiles)
+        const verified = await checkModel(modelsRoot, id)
+        if (!verified.ok) {
+          throw new Error(verified.message ?? `Model "${id}" failed verification.`)
+        }
+        return { ...verified, repaired: true }
+      }
       onProgress?.({
         phase: 'verifying',
         message: `Verifying ${id}...`
       })
       return { ...current, repaired: false }
     }
+
+    onProgress?.({
+      phase: 'listing',
+      message: `Listing files for ${id}...`
+    })
+    const info = await listModelFiles(id, { ...options, fetchImpl })
 
     const filesToDownload = await findFilesToDownload(rootDir, info.files, options.force === true)
     if (filesToDownload.length === 0) {

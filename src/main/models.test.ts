@@ -203,6 +203,51 @@ describe('model checks', () => {
     expect(status.details.missing).toContain('tokenizer.json')
     expect(status.details.mismatches.length).toBe(1)
   })
+
+  it('recognizes a complete externally downloaded model directory without an app marker', async () => {
+    const directory = await makeTemporaryDirectory()
+    const rootDir = getModelRoot(directory, 'owner/name')
+    await writeModelFile(rootDir, 'config.json', 10)
+    await writeModelFile(rootDir, 'model.safetensors', 20)
+    await mkdir(join(rootDir, '.hfd'), { recursive: true })
+    await writeFile(
+      join(rootDir, '.hfd', 'repo_metadata.json'),
+      JSON.stringify({ sha: 'external-revision' }),
+      'utf8'
+    )
+
+    const status = await checkModel(directory, 'owner/name')
+
+    expect(status.ok).toBe(true)
+    expect(status.state).toBe('ready')
+    expect(status.revision).toBe('external-revision')
+    expect(status.files).toBe(2)
+    expect(status.totalBytes).toBe(30)
+  })
+
+  it('adds an app marker for an externally downloaded model', async () => {
+    const directory = await makeTemporaryDirectory()
+    const rootDir = getModelRoot(directory, 'owner/name')
+    await writeModelFile(rootDir, 'config.json', 10)
+    await writeModelFile(rootDir, 'model.safetensors', 20)
+
+    let networkCalls = 0
+    const fetchImpl = (async () => {
+      networkCalls += 1
+      throw new Error('network unavailable')
+    }) as typeof fetch
+
+    const result = await ensureModel(directory, 'owner/name', {
+      fetchImpl
+    })
+
+    expect(result.ok).toBe(true)
+    expect(result.repaired).toBe(true)
+    expect(networkCalls).toBe(0)
+    const marker = JSON.parse(await readFile(join(rootDir, MODEL_MARKER_FILE), 'utf8'))
+    expect(marker.modelId).toBe('owner/name')
+    expect(marker.files).toHaveLength(2)
+  })
 })
 
 describe('model file listing', () => {

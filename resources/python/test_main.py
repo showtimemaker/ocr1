@@ -1,4 +1,5 @@
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -107,6 +108,64 @@ class LocalModelProtocolTests(unittest.TestCase):
             self.assertEqual(received["max_tokens"], 64)
             self.assertEqual(received["temperature"], 0.0)
             self.assertEqual(result["text"], "detected text")
+
+    def test_pdf_pages_are_rendered_to_local_png_files(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            pdf_path = Path(temporary_directory) / "document.pdf"
+            pdf_path.write_bytes(b"%PDF-local-test")
+            output_dir = Path(temporary_directory) / "rendered"
+
+            class FakePixmap:
+                def save(self, path):
+                    Path(path).write_bytes(b"png")
+
+            class FakePage:
+                def get_pixmap(self, matrix, alpha):
+                    return FakePixmap()
+
+            class FakeDocument:
+                needs_pass = False
+                page_count = 2
+
+                def load_page(self, index):
+                    return FakePage()
+
+                def close(self):
+                    return None
+
+            fitz_module = SimpleNamespace(
+                open=lambda path: FakeDocument(),
+                Matrix=lambda x, y: (x, y),
+            )
+
+            with patch.dict(sys.modules, {"fitz": fitz_module}):
+                rendered = main.render_pdf_pages(str(pdf_path), str(output_dir))
+
+            self.assertEqual(len(rendered), 2)
+            self.assertTrue(all(Path(path).is_file() for path in rendered))
+            self.assertTrue(all(Path(path).suffix == ".png" for path in rendered))
+
+    def test_document_inputs_keep_images_and_expand_pdfs(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            image_path = Path(temporary_directory) / "page.png"
+            image_path.write_bytes(b"local-image")
+            pdf_path = Path(temporary_directory) / "document.pdf"
+            pdf_path.write_bytes(b"%PDF-local-test")
+            rendered_page = str(Path(temporary_directory) / "rendered-page.png")
+            output_dir = str(Path(temporary_directory) / "rendered")
+
+            with patch.object(
+                main,
+                "render_pdf_pages",
+                return_value=[rendered_page],
+            ) as render_pages:
+                rendered = main.expand_document_inputs(
+                    [str(image_path), str(pdf_path)],
+                    output_dir,
+                )
+
+            self.assertEqual(rendered, [str(image_path.resolve()), rendered_page])
+            render_pages.assert_called_once_with(str(pdf_path.resolve()), output_dir)
 
 
 if __name__ == "__main__":

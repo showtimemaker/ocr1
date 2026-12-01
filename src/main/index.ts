@@ -1,6 +1,7 @@
-import { app, shell, BrowserWindow, ipcMain } from 'electron'
+import { app, shell, BrowserWindow, ipcMain, dialog } from 'electron'
 import { join } from 'node:path'
 import { existsSync } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
@@ -328,8 +329,10 @@ function stopManagedPythonEntry(): PythonEntryStatus {
 function createWindow(): void {
   // Create the browser window.
   const window = new BrowserWindow({
-    width: 900,
-    height: 670,
+    width: 1100,
+    height: 760,
+    minWidth: 900,
+    minHeight: 640,
     show: false,
     autoHideMenuBar: true,
     ...(process.platform === 'linux' ? { icon } : {}),
@@ -374,6 +377,59 @@ app.whenReady().then(() => {
 
   // IPC test
   ipcMain.on('ping', () => console.log('pong'))
+
+  ipcMain.handle('dialog:select-input-files', async () => {
+    if (!mainWindow) {
+      throw new Error('The application window is unavailable.')
+    }
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select images or PDFs',
+      buttonLabel: 'Choose',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        {
+          name: 'Images and PDFs',
+          extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff', 'gif', 'pdf']
+        }
+      ]
+    })
+    return {
+      canceled: result.canceled,
+      paths: result.canceled ? [] : result.filePaths
+    }
+  })
+
+  ipcMain.handle('dialog:save-text', async (_, request: unknown) => {
+    if (typeof request !== 'object' || request === null || Array.isArray(request)) {
+      throw new Error('Save text request must be an object.')
+    }
+    const payload = request as { text?: unknown; defaultName?: unknown }
+    if (typeof payload.text !== 'string') {
+      throw new Error('OCR text must be a string.')
+    }
+    if (!mainWindow) {
+      throw new Error('The application window is unavailable.')
+    }
+    const defaultName =
+      typeof payload.defaultName === 'string' && payload.defaultName.trim()
+        ? payload.defaultName.trim()
+        : 'ocr-result.txt'
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: 'Save OCR result',
+      defaultPath: defaultName,
+      buttonLabel: 'Save',
+      filters: [
+        { name: 'Text', extensions: ['txt'] },
+        { name: 'Markdown', extensions: ['md'] },
+        { name: 'All Files', extensions: ['*'] }
+      ]
+    })
+    if (result.canceled || !result.filePath) {
+      return { canceled: true }
+    }
+    await writeFile(result.filePath, payload.text, 'utf8')
+    return { canceled: false, filePath: result.filePath }
+  })
 
   ipcMain.handle('python:get-status', () => checkPythonEnvironment(getManagedPythonRoot()))
   ipcMain.handle('python:ensure', () => ensureManagedPython(false))
@@ -466,23 +522,28 @@ app.whenReady().then(() => {
         : typeof payload.model_path === 'string'
           ? payload.model_path
           : undefined
-    const imagePath =
-      typeof payload.imagePath === 'string'
-        ? payload.imagePath
-        : typeof payload.image_path === 'string'
-          ? payload.image_path
+    const rawImagePath = payload.imagePath ?? payload.image_path
+    const imagePaths =
+      typeof rawImagePath === 'string'
+        ? [rawImagePath]
+        : Array.isArray(rawImagePath) &&
+            rawImagePath.every((item): item is string => typeof item === 'string')
+          ? rawImagePath
           : undefined
     if (!modelPath?.trim()) {
       throw new Error('A local model path is required.')
     }
-    if (!imagePath?.trim()) {
-      throw new Error('A local image path is required.')
+    if (!imagePaths || imagePaths.length === 0) {
+      throw new Error('At least one local image or PDF path is required.')
+    }
+    if (imagePaths.some((item) => !item.trim())) {
+      throw new Error('Every OCR input path must be non-empty.')
     }
 
     const invokePayload: Record<string, unknown> = {
       action: 'ocr',
       model_path: modelPath.trim(),
-      image: imagePath.trim()
+      images: imagePaths.map((item) => item.trim())
     }
     if (typeof payload.prompt === 'string') {
       invokePayload.prompt = payload.prompt

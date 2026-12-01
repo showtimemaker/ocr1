@@ -15,13 +15,23 @@ const api = {
   invokePythonEntry: (request: Record<string, unknown>) =>
     ipcRenderer.invoke('python:invoke', request),
   loadLocalModel: (modelPath: string) => ipcRenderer.invoke('python:load-model', modelPath),
-  runLocalOCR: (modelPath: string, imagePath: string, prompt?: string, maxTokens?: number) =>
+  runLocalOCR: (
+    modelPath: string,
+    imagePath: string | string[],
+    prompt?: string,
+    maxTokens?: number,
+    temperature?: number
+  ) =>
     ipcRenderer.invoke('python:run-ocr', {
       modelPath,
       imagePath,
       prompt,
-      maxTokens
+      maxTokens,
+      temperature
     }),
+  selectInputFiles: () => ipcRenderer.invoke('dialog:select-input-files'),
+  saveTextFile: (text: string, defaultName?: string) =>
+    ipcRenderer.invoke('dialog:save-text', { text, defaultName }),
   startPythonEntry: (args: string[] = []) => ipcRenderer.invoke('python:start-entry', args),
   stopPythonEntry: () => ipcRenderer.invoke('python:stop-entry'),
   getPythonEntryStatus: () => ipcRenderer.invoke('python:get-entry-status'),
