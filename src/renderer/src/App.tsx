@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { PDFViewer } from './PDFViewer'
 
 type PythonStatus = {
   ok: boolean
@@ -1589,14 +1590,22 @@ function App(): React.JSX.Element {
                     ?.previewUrl ? (
                     sourcePreviews[Math.min(selectedSourceIndex, sourcePreviews.length - 1)]
                       ?.mimeType === 'application/pdf' ? (
-                      <iframe
-                        src={
-                          sourcePreviews[Math.min(selectedSourceIndex, sourcePreviews.length - 1)]
-                            ?.previewUrl
-                        }
-                        title="Original PDF"
-                        className="h-full w-full rounded-lg border border-slate-200 bg-white"
-                      />
+                      <div className="h-full w-full overflow-hidden rounded-lg border border-slate-200 bg-white">
+                        <PDFViewer
+                          key={
+                            sourcePreviews[Math.min(selectedSourceIndex, sourcePreviews.length - 1)]
+                              ?.filePath ?? 'pdf-preview'
+                          }
+                          previewUrl={
+                            sourcePreviews[Math.min(selectedSourceIndex, sourcePreviews.length - 1)]
+                              ?.previewUrl ?? ''
+                          }
+                          fileName={fileName(
+                            sourcePreviews[Math.min(selectedSourceIndex, sourcePreviews.length - 1)]
+                              ?.filePath ?? ''
+                          )}
+                        />
+                      </div>
                     ) : (
                       <img
                         src={
