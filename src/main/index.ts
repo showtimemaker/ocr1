@@ -1,23 +1,15 @@
 import { app, shell, BrowserWindow, ipcMain, dialog } from 'electron'
-import { extname, join, resolve } from 'node:path'
+import { dirname, extname, join, resolve } from 'node:path'
 import { existsSync } from 'node:fs'
 import { readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import {
-  PYTHON_ENVIRONMENT_NAME,
   checkPythonEnvironment,
-  ensurePythonEnvironment,
-  removePythonEnvironment,
   runPythonEnvironment,
-  type PythonEnvironmentEnsureResult
-} from './python/environment'
-import {
-  checkPythonDependencies,
-  ensurePythonDependencies,
-  removePythonDependencies
-} from './python/dependencies'
+  type PythonEnvironmentStatus
+} from './ocr_python'
 import {
   MODELS_DIR_NAME,
   checkModel,
@@ -127,32 +119,31 @@ interface PythonEntryStatus {
 }
 
 function getManagedPythonRoot(): string {
-  return join(app.getPath('userData'), 'python', PYTHON_ENVIRONMENT_NAME)
+  return getPythonBinaryPath()
 }
 
 function getModelsRoot(): string {
   return join(app.getPath('userData'), MODELS_DIR_NAME)
 }
 
-function getPythonResourcesDir(): string {
-  // In a packaged app, `resources/` is unpacked next to app.asar (asarUnpack).
-  // The path inside the asar archive must never be used as a spawn cwd or as
-  // the script path handed to Python — the kernel cannot traverse into the
-  // archive, which surfaces as "spawn ENOTDIR".
+function getPythonBinaryName(): string {
+  return process.platform === 'win32' ? 'ocr1-python.exe' : 'ocr1-python'
+}
+
+function getPythonBinaryPath(): string {
+  const binaryName = getPythonBinaryName()
   const appPath = app.getAppPath()
-  const unpackedAppPath = appPath.endsWith('.asar') ? `${appPath}.unpacked` : appPath
   const candidates = [
-    join(unpackedAppPath, 'resources', 'python'),
-    join(process.resourcesPath, 'app.asar.unpacked', 'resources', 'python')
+    join(process.resourcesPath, 'python', binaryName),
+    join(process.cwd(), 'dist', binaryName),
+    join(appPath, '..', 'dist', binaryName)
   ]
 
   for (const candidate of candidates) {
-    if (existsSync(join(candidate, 'main.py')) && existsSync(join(candidate, 'requirements.txt'))) {
-      return candidate
-    }
+    if (existsSync(candidate)) return candidate
   }
 
-  return join(unpackedAppPath, 'resources', 'python')
+  return join(process.resourcesPath, 'python', binaryName)
 }
 
 function getPythonEntryStatus(
@@ -314,61 +305,14 @@ async function invokeManagedPythonEntry(request: Record<string, unknown>): Promi
   })
 }
 
-async function ensureManagedPython(force = false): Promise<PythonEnvironmentEnsureResult> {
-  appLogger?.info('runtime', 'Python environment setup requested', { force })
-  const result = await ensurePythonEnvironment(getManagedPythonRoot(), {
-    force,
-    onProgress: (progress) => {
-      mainWindow?.webContents.send('python:progress', progress)
-    }
-  })
+async function ensureManagedPython(): Promise<PythonEnvironmentStatus> {
+  appLogger?.info('runtime', 'Bundled OCR executable check requested')
+  const result = await checkPythonEnvironment(getManagedPythonRoot())
   mainWindow?.webContents.send('python:status', result)
-  appLogger?.info('runtime', 'Python environment setup completed', {
-    force,
+  appLogger?.info('runtime', 'Bundled OCR executable check completed', {
     ok: result.ok,
-    state: result.state,
-    repaired: result.repaired
+    state: result.state
   })
-
-  if (result.ok) {
-    const pythonDirectory = getPythonResourcesDir()
-    try {
-      const dependencyStatus = await ensurePythonDependencies(
-        getManagedPythonRoot(),
-        join(pythonDirectory, 'requirements.txt'),
-        {
-          force,
-          onProgress: (progress) => {
-            mainWindow?.webContents.send('python:progress', progress)
-          }
-        }
-      )
-      mainWindow?.webContents.send('python:dependencies-status', dependencyStatus)
-      appLogger?.info('dependencies', 'Python dependencies ready', {
-        ok: dependencyStatus.ok,
-        state: dependencyStatus.state,
-        repaired: dependencyStatus.repaired
-      })
-    } catch (error) {
-      const status = await checkPythonDependencies(
-        getManagedPythonRoot(),
-        join(pythonDirectory, 'requirements.txt')
-      )
-      const message = error instanceof Error ? error.message : String(error)
-      appLogger?.error('dependencies', 'Python dependencies setup failed', {
-        error: message,
-        state: status.state
-      })
-      mainWindow?.webContents.send('python:dependencies-status', {
-        ...status,
-        ok: false,
-        healthy: false,
-        valid: false,
-        state: 'invalid',
-        message
-      })
-    }
-  }
 
   return result
 }
@@ -382,32 +326,19 @@ async function startManagedPythonEntry(args: string[] = []): Promise<PythonEntry
     return getPythonEntryStatus(managedPythonProcess)
   }
 
-  const pythonDirectory = getPythonResourcesDir()
   const pythonStatus = await checkPythonEnvironment(getManagedPythonRoot())
   if (!pythonStatus.ok || !pythonStatus.executable) {
     appLogger?.error(
       'python-entry',
-      'Cannot start Python entry without a ready standalone environment',
+      'Cannot start Python entry without a ready bundled executable',
       pythonStatus
     )
-    throw new Error(pythonStatus.message ?? 'The standalone Python environment is not ready.')
+    throw new Error(pythonStatus.message ?? 'The bundled OCR executable is not ready.')
   }
 
-  const dependencyStatus = await ensurePythonDependencies(
-    getManagedPythonRoot(),
-    join(pythonDirectory, 'requirements.txt')
-  )
-  if (!dependencyStatus.ok) {
-    appLogger?.error(
-      'python-entry',
-      'Cannot start Python entry with unavailable dependencies',
-      dependencyStatus
-    )
-    throw new Error(dependencyStatus.message ?? 'Python dependencies are not ready.')
-  }
-
-  const child = spawn(pythonStatus.executable, [join(pythonDirectory, 'main.py'), ...args], {
-    cwd: pythonDirectory,
+  const executable = pythonStatus.executable
+  const child = spawn(executable, args, {
+    cwd: dirname(executable),
     env: {
       ...process.env,
       PYTHONUNBUFFERED: '1',
@@ -422,8 +353,8 @@ async function startManagedPythonEntry(args: string[] = []): Promise<PythonEntry
   appLogger?.info('python-entry', 'Spawned Python entry process', {
     pid: child.pid,
     args,
-    cwd: pythonDirectory,
-    executable: pythonStatus.executable
+    cwd: dirname(executable),
+    executable
   })
 
   child.stdout?.on('data', (chunk: Buffer) => {
@@ -678,34 +609,7 @@ app.whenReady().then(() => {
   })
 
   ipcMain.handle('python:get-status', () => checkPythonEnvironment(getManagedPythonRoot()))
-  ipcMain.handle('python:ensure', () => ensureManagedPython(false))
-  ipcMain.handle('python:repair', () => ensureManagedPython(true))
-  ipcMain.handle('python:remove', () => removePythonEnvironment(getManagedPythonRoot()))
-  ipcMain.handle('python:remove-dependencies', () =>
-    removePythonDependencies(getManagedPythonRoot())
-  )
-  ipcMain.handle('python:get-dependencies-status', () => {
-    const pythonDirectory = getPythonResourcesDir()
-    return checkPythonDependencies(
-      getManagedPythonRoot(),
-      join(pythonDirectory, 'requirements.txt')
-    )
-  })
-  ipcMain.handle('python:ensure-dependencies', () => {
-    const pythonDirectory = getPythonResourcesDir()
-    return ensurePythonDependencies(
-      getManagedPythonRoot(),
-      join(pythonDirectory, 'requirements.txt')
-    )
-  })
-  ipcMain.handle('python:repair-dependencies', () => {
-    const pythonDirectory = getPythonResourcesDir()
-    return ensurePythonDependencies(
-      getManagedPythonRoot(),
-      join(pythonDirectory, 'requirements.txt'),
-      { force: true }
-    )
-  })
+  ipcMain.handle('python:ensure', () => ensureManagedPython())
   ipcMain.handle('python:start-entry', async (_, args: unknown) => {
     if (!Array.isArray(args) || args.some((arg) => typeof arg !== 'string')) {
       throw new Error('Python entry arguments must be an array of strings.')
@@ -937,7 +841,7 @@ app.whenReady().then(() => {
 
   createWindow()
 
-  void ensureManagedPython(false)
+  void ensureManagedPython()
     .then(async (status) => {
       if (!status.ok) return
       try {
@@ -952,7 +856,7 @@ app.whenReady().then(() => {
     })
     .catch(async (error) => {
       const message = error instanceof Error ? error.message : String(error)
-      console.error(`Failed to prepare the standalone Python environment: ${message}`)
+      console.error(`Failed to check the bundled OCR executable: ${message}`)
       const status = await checkPythonEnvironment(getManagedPythonRoot())
       mainWindow?.webContents.send('python:status', {
         ...status,
@@ -960,7 +864,7 @@ app.whenReady().then(() => {
         healthy: false,
         valid: false,
         state: 'invalid',
-        message: `Failed to prepare the standalone Python environment: ${message}`
+        message: `Failed to check the bundled OCR executable: ${message}`
       })
     })
 

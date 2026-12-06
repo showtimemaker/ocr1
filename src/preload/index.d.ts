@@ -6,40 +6,9 @@ export type PythonEnvironmentStatus = {
   exists: boolean
   healthy: boolean
   valid: boolean
-  state: 'ready' | 'missing' | 'invalid' | 'unsupported'
-  rootDir: string
-  executable?: string
-  version?: string
-  expectedVersion: string
-  platform: NodeJS.Platform
-  arch: string
-  assetName?: string
-  assetUrl?: string
-  message?: string
-}
-
-export type PythonEnvironmentProgress = {
-  phase: 'checking' | 'downloading' | 'extracting' | 'verifying' | 'installing' | 'running'
-  message: string
-  percent?: number
-}
-
-export type PythonDependenciesStatus = {
-  ok: boolean
-  exists: boolean
-  healthy: boolean
-  valid: boolean
   state: 'ready' | 'missing' | 'invalid'
   rootDir: string
-  requirementsPath: string
-  requirementsHash?: string
-  markerPath: string
-  details: {
-    missing: string[]
-    mismatches: string[]
-    invalid: string[]
-  }
-  python: PythonEnvironmentStatus
+  executable?: string
   message?: string
 }
 

@@ -5,12 +5,6 @@ import { electronAPI } from '@electron-toolkit/preload'
 const api = {
   getPythonStatus: () => ipcRenderer.invoke('python:get-status'),
   ensurePython: () => ipcRenderer.invoke('python:ensure'),
-  repairPython: () => ipcRenderer.invoke('python:repair'),
-  removePython: () => ipcRenderer.invoke('python:remove'),
-  getPythonDependenciesStatus: () => ipcRenderer.invoke('python:get-dependencies-status'),
-  ensurePythonDependencies: () => ipcRenderer.invoke('python:ensure-dependencies'),
-  repairPythonDependencies: () => ipcRenderer.invoke('python:repair-dependencies'),
-  removePythonDependencies: () => ipcRenderer.invoke('python:remove-dependencies'),
   runPython: (args: string[]) => ipcRenderer.invoke('python:run', args),
   invokePythonEntry: (request: Record<string, unknown>) =>
     ipcRenderer.invoke('python:invoke', request),
@@ -44,17 +38,6 @@ const api = {
     const listener = (_event: Electron.IpcRendererEvent, status: unknown): void => callback(status)
     ipcRenderer.on('python:status', listener)
     return () => ipcRenderer.removeListener('python:status', listener)
-  },
-  onPythonProgress: (callback: (progress: unknown) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, progress: unknown): void =>
-      callback(progress)
-    ipcRenderer.on('python:progress', listener)
-    return () => ipcRenderer.removeListener('python:progress', listener)
-  },
-  onPythonDependenciesStatus: (callback: (status: unknown) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, status: unknown): void => callback(status)
-    ipcRenderer.on('python:dependencies-status', listener)
-    return () => ipcRenderer.removeListener('python:dependencies-status', listener)
   },
   onPythonEntryStatus: (callback: (status: unknown) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, status: unknown): void => callback(status)

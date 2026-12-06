@@ -693,9 +693,10 @@ def get_mlx_vlm():
     try:
         import mlx_vlm
         from mlx_vlm import generate, load
-    except ImportError as error:
+    except Exception as error:
         raise ProtocolError(
-            "mlx-vlm is not installed in the standalone Python environment."
+            "mlx-vlm import failed in the bundled OCR executable: "
+            f"{error.__class__.__name__}: {error}"
         ) from error
     return mlx_vlm, load, generate
 

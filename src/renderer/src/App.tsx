@@ -6,34 +6,9 @@ type PythonStatus = {
   exists: boolean
   healthy: boolean
   valid: boolean
-  state: 'ready' | 'missing' | 'invalid' | 'unsupported'
-  rootDir: string
-  executable?: string
-  version?: string
-  expectedVersion: string
-  platform: NodeJS.Platform
-  arch: string
-  assetName?: string
-  assetUrl?: string
-  message?: string
-}
-
-type PythonDependenciesStatus = {
-  ok: boolean
-  exists: boolean
-  healthy: boolean
-  valid: boolean
   state: 'ready' | 'missing' | 'invalid'
   rootDir: string
-  requirementsPath: string
-  requirementsHash?: string
-  markerPath: string
-  details: {
-    missing: string[]
-    mismatches: string[]
-    invalid: string[]
-  }
-  python: PythonStatus
+  executable?: string
   message?: string
 }
 
@@ -572,7 +547,6 @@ const DEFAULT_OCR_PROMPT = 'Multi page parsing.'
 
 function App(): React.JSX.Element {
   const [pythonStatus, setPythonStatus] = useState<PythonStatus>()
-  const [dependenciesStatus, setDependenciesStatus] = useState<PythonDependenciesStatus>()
   const [entryStatus, setEntryStatus] = useState<PythonEntryStatus>()
   const [runtimeWorking, setRuntimeWorking] = useState(false)
   const [runtimeNotice, setRuntimeNotice] = useState('')
@@ -624,20 +598,10 @@ function App(): React.JSX.Element {
             valid: false,
             state: 'invalid',
             rootDir: '',
-            expectedVersion: '3.15.2',
-            platform: 'darwin',
-            arch: 'unknown',
             message: error instanceof Error ? error.message : String(error)
           })
         }
       })
-
-    void window.api
-      .getPythonDependenciesStatus()
-      .then((nextStatus) => {
-        if (active) setDependenciesStatus(nextStatus as PythonDependenciesStatus)
-      })
-      .catch(() => undefined)
 
     void window.api
       .getPythonEntryStatus()
@@ -662,9 +626,6 @@ function App(): React.JSX.Element {
 
     const unsubscribePythonStatus = window.api.onPythonStatus((nextStatus) => {
       setPythonStatus(nextStatus as PythonStatus)
-    })
-    const unsubscribePythonDependencies = window.api.onPythonDependenciesStatus((nextStatus) => {
-      setDependenciesStatus(nextStatus as PythonDependenciesStatus)
     })
     const unsubscribeEntryStatus = window.api.onPythonEntryStatus((nextStatus) => {
       setEntryStatus(nextStatus as PythonEntryStatus)
@@ -708,7 +669,6 @@ function App(): React.JSX.Element {
     return () => {
       active = false
       unsubscribePythonStatus()
-      unsubscribePythonDependencies()
       unsubscribeEntryStatus()
       unsubscribeModelProgress()
     }
@@ -730,26 +690,21 @@ function App(): React.JSX.Element {
   const selectedModel = modelOptions.find((item) => item.repo === selectedModelRepo)
   const selectedModelStatus = selectedModelRepo ? modelStatuses[selectedModelRepo] : undefined
   const modelReady = selectedModelStatus?.ok === true
-  const runtimeReady = pythonStatus?.ok === true && dependenciesStatus?.ok === true
+  const runtimeReady = pythonStatus?.ok === true
 
   const runtimeStatusText = runtimeReady
     ? 'Runtime ready'
-    : pythonStatus?.state === 'unsupported'
-      ? 'Unsupported platform'
-      : pythonStatus?.state === 'invalid'
-        ? 'Runtime needs repair'
-        : 'Preparing runtime'
+    : pythonStatus?.state === 'invalid'
+      ? 'Runtime unavailable'
+      : 'Preparing runtime'
 
-  async function ensureRuntime(force = false): Promise<void> {
+  async function ensureRuntime(): Promise<void> {
     setRuntimeWorking(true)
     setRuntimeNotice('')
     try {
-      const nextStatus = force ? await window.api.repairPython() : await window.api.ensurePython()
+      const nextStatus = await window.api.ensurePython()
       setPythonStatus(nextStatus as PythonStatus)
-
-      const nextDependencies = await window.api.getPythonDependenciesStatus()
-      setDependenciesStatus(nextDependencies as PythonDependenciesStatus)
-      setRuntimeNotice(force ? 'Runtime repaired.' : 'Runtime is ready.')
+      setRuntimeNotice('Runtime is ready.')
     } catch (error) {
       setRuntimeNotice(error instanceof Error ? error.message : String(error))
     } finally {
@@ -1335,33 +1290,19 @@ function App(): React.JSX.Element {
             </summary>
             <div className="mt-3 space-y-2">
               <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-500">Python</span>
+                <span className="text-slate-500">OCR runtime</span>
                 <span className={pythonStatus?.ok ? 'text-emerald-600' : 'text-amber-600'}>
                   {pythonStatus?.ok ? 'Ready' : (pythonStatus?.state ?? 'Checking')}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-500">Dependencies</span>
-                <span className={dependenciesStatus?.ok ? 'text-emerald-600' : 'text-amber-600'}>
-                  {dependenciesStatus?.ok ? 'Ready' : (dependenciesStatus?.state ?? 'Checking')}
                 </span>
               </div>
               <div className="mt-2 flex gap-2">
                 <button
                   type="button"
-                  onClick={() => void ensureRuntime(false)}
+                  onClick={() => void ensureRuntime()}
                   disabled={runtimeWorking}
                   className="flex-1 rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
                 >
                   {runtimeWorking ? 'Working...' : 'Check'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void ensureRuntime(true)}
-                  disabled={runtimeWorking}
-                  className="flex-1 rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
-                >
-                  Repair
                 </button>
               </div>
               {runtimeNotice && (
