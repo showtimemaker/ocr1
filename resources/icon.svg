@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="background" x1="150" y1="80" x2="874" y2="960" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#17223B"/>
+      <stop offset="0.55" stop-color="#111A30"/>
+      <stop offset="1" stop-color="#0A1022"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="298" y1="202" x2="730" y2="826" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="0.7" stop-color="#F3FBFF"/>
+      <stop offset="1" stop-color="#CDEAF6"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="650" y1="202" x2="727" y2="310" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#A8E8F7"/>
+      <stop offset="1" stop-color="#68C9E7"/>
+    </linearGradient>
+    <linearGradient id="scan" x1="276" y1="0" x2="748" y2="0" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#62D8F5" stop-opacity="0"/>
+      <stop offset="0.18" stop-color="#62D8F5"/>
+      <stop offset="0.5" stop-color="#E9FDFF"/>
+      <stop offset="0.82" stop-color="#62D8F5"/>
+      <stop offset="1" stop-color="#62D8F5" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="shadow" x="140" y="120" width="744" height="800" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="22" stdDeviation="24" flood-color="#020713" flood-opacity="0.34"/>
+    </filter>
+    <clipPath id="rounded">
+      <rect width="1024" height="1024" rx="228"/>
+    </clipPath>
+    <clipPath id="document">
+      <path d="M300 220C300 207 311 196 324 196H644L728 280V804C728 817 717 828 704 828H324C311 828 300 817 300 804V220Z"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#rounded)">
+    <rect width="1024" height="1024" fill="url(#background)"/>
+    <circle cx="244" cy="186" r="310" fill="#2F4A76" fill-opacity="0.16"/>
+    <circle cx="830" cy="852" r="278" fill="#38CBEF" fill-opacity="0.08"/>
+
+    <g filter="url(#shadow)">
+      <path d="M300 220C300 207 311 196 324 196H644L728 280V804C728 817 717 828 704 828H324C311 828 300 817 300 804V220Z" fill="url(#paper)"/>
+      <path d="M644 196L728 280H668C655 280 644 269 644 256V196Z" fill="url(#fold)"/>
+
+      <!-- OCR focus lens and character -->
+      <g clip-path="url(#document)">
+        <circle cx="478" cy="470" r="150" fill="#E7F8FE"/>
+        <circle cx="478" cy="470" r="138" fill="none" stroke="#6EDAF4" stroke-width="16"/>
+        <path d="M454 382C508 382 548 420 548 470C548 520 508 558 454 558C424 558 399 546 382 526" fill="none" stroke="#13203A" stroke-width="52" stroke-linecap="round"/>
+        <path d="M585 576L644 635" fill="none" stroke="#13203A" stroke-width="48" stroke-linecap="round"/>
+      </g>
+
+      <!-- Recognized text and table structure -->
+      <g fill="none" stroke="#31506F" stroke-linecap="round">
+        <path d="M356 664H518" stroke-width="18"/>
+        <path d="M356 716H458" stroke-width="18"/>
+        <path d="M548 650H674V742H548V650Z" stroke-width="14"/>
+        <path d="M548 696H674M610 650V742" stroke-width="10"/>
+      </g>
+
+      <!-- Active scan line -->
+      <rect x="276" y="338" width="472" height="12" rx="6" fill="url(#scan)"/>
+      <g stroke="#67DDF7" stroke-width="14" stroke-linecap="round">
+        <path d="M330 286H368V246"/>
+        <path d="M694 366V404H656"/>
+        <path d="M330 574V536H368"/>
+        <path d="M694 654V616H656"/>
+      </g>
+
+      <!-- Version mark -->
+      <path d="M642 456V574" fill="none" stroke="#4BCFEF" stroke-width="24" stroke-linecap="round"/>
+    </g>
+  </g>
+</svg>
