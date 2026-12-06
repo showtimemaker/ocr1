@@ -124,17 +124,27 @@ describe('model paths and catalog', () => {
     )
   })
 
-  it('lists the supported mlx-community models with quantization variants', () => {
+  it('lists the supported mlx-community models ordered by Hugging Face downloads', () => {
     const models = getSupportedModels()
-    expect(models.map((model) => model.name)).toEqual(['Unlimited-OCR-2', 'DeepSeek-OCR-2'])
+    expect(models.map((model) => model.name)).toEqual([
+      'GLM-OCR',
+      'olmOCR-2',
+      'PaddleOCR-VL-1.5',
+      'DeepSeek-OCR',
+      'Unlimited-OCR-2',
+      'DeepSeek-OCR-2',
+      'dots.ocr',
+      'Unlimited-OCR',
+      'typhoon-ocr1.5'
+    ])
+
+    const repos = models.flatMap((model) => model.quantizations.map((item) => item.repo))
+    expect(repos).toHaveLength(new Set(repos).size)
 
     for (const model of models) {
-      expect(model.quantizations.map((quantization) => quantization.id).sort()).toEqual([
-        '4bit',
-        '6bit',
-        '8bit',
-        'bf16'
-      ])
+      const ids = model.quantizations.map((quantization) => quantization.id)
+      expect(ids).not.toContain('')
+      expect(new Set(ids).size).toBe(ids.length)
       for (const quantization of model.quantizations) {
         expect(quantization.repo.startsWith('mlx-community/')).toBe(true)
         expect(validateModelId(quantization.repo)).toBe(quantization.repo)
